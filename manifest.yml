@@ -172,8 +172,9 @@ modules:
       function: record-outcome-fn
       actionVerb: UPDATE
       description: >-
-        Records what was done about one device in a recall. Ask the person to
-        confirm the asset tag, outcome and note before using this.
+        Records what was done about one device in a recall. It first returns
+        a preview and a confirmation code, and saves nothing. The outcome is saved
+        only after the person agrees to the preview and the code is sent back.
       inputs:
         recallEvent:
           title: Recall event number
@@ -189,13 +190,18 @@ modules:
           title: Outcome
           type: string
           required: true
-          description: "One of: quarantined, corrected, removed, not_affected"
+          description: "One of: confirmed, quarantined, corrected, removed, no_action, not_affected"
         note:
           title: Note
           type: string
           required: false
           description: How it was confirmed, such as a work order number. Required for
-            every outcome except quarantined.
+            every outcome except confirmed and quarantined.
+        confirmation:
+          title: Confirmation code
+          type: string
+          required: false
+          description: The code from the preview, sent after the person has agreed to it.
         projectKey:
           title: Project key
           type: string
