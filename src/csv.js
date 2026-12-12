@@ -76,3 +76,13 @@ export function parseInventory(text) {
   });
   return { devices: errors.length ? [] : devices, errors };
 }
+
+/** Reads a file handed over by Forge's file picker, which may be base64, a data URL or plain text. */
+export function decodeFile(data) {
+  const body = data.replace(/^data:[^,]*;base64,/, '');
+  const compact = body.replace(/\s/g, '');
+  const isBase64 = compact.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact);
+  if (!isBase64) return body;
+  const bytes = Uint8Array.from(atob(compact), (c) => c.charCodeAt(0));
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}

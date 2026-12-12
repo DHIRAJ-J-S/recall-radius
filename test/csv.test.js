@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDelimited, parseInventory } from '../src/csv.js';
+import { decodeFile, parseDelimited, parseInventory } from '../src/csv.js';
+import { SAMPLE_CSV } from '../src/sample.js';
 
 test('reads quoted cells, doubled quotes, line breaks and a byte order mark', () => {
   assert.deepEqual(parseDelimited('\uFEFFa,b\r\n"x, y","say ""hi""\nthere"\r\n'), [['a', 'b'], ['x, y', 'say "hi"\nthere']]);
@@ -25,4 +26,18 @@ test('rejects missing columns, repeated tags and rounded numbers', () => {
 
 test('reports an unclosed quote instead of swallowing the rest of the file', () => {
   assert.match(parseInventory('asset tag,manufacturer,model\nA1,"B,M').errors.join(), /never closed/);
+});
+
+test('decodes picker files in each form they can arrive', () => {
+  const text = 'asset tag,manufacturer,model\nA1,Dräger,X';
+  const encoded = Buffer.from(text).toString('base64');
+  assert.equal(decodeFile(encoded), text);
+  assert.equal(decodeFile(`data:text/csv;base64,${encoded}`), text);
+  assert.equal(decodeFile(text), text);
+});
+
+test('the sample hospital is a valid import', () => {
+  const { devices, errors } = parseInventory(SAMPLE_CSV);
+  assert.deepEqual(errors, []);
+  assert.equal(devices.length, 23);
 });
