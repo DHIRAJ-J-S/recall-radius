@@ -438,7 +438,11 @@ function CheckDevice() {
           {result.matches.map((m) => (
             <Box key={m.recall} xcss={card}>
               <Stack space="space.100">
-                <Inline space="space.100" alignBlock="center"><Verdict value={m.verdict} /><Text weight="semibold">{`${m.recall}, ${m.firm}`}</Text></Inline>
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Verdict value={m.verdict} />
+                  <RecallClass value={m.classification} />
+                  <Text weight="semibold">{`${m.recall}, ${m.firm}`}</Text>
+                </Inline>
                 <Text>{m.why}</Text>
                 <Text size="small" color="color.text.subtle">{`“${m.evidence}”`}</Text>
                 <Text>{m.reason}</Text>

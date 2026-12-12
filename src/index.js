@@ -5,7 +5,7 @@ import { Queue } from '@forge/events';
 import Resolver from '@forge/resolver';
 import * as cases from './cases.js';
 import { MAX_DEVICES } from './csv.js';
-import { recallsForDevice } from './fda.js';
+import { classesForEvents, recallsForDevice } from './fda.js';
 import * as jira from './jira.js';
 import { VERDICT_RANK, matchDevice, prepareRecall } from './matcher.js';
 import { OUTCOMES } from './progress.js';
@@ -77,6 +77,12 @@ async function checkOne(input) {
     .filter(Boolean)
     .sort((a, b) => VERDICT_RANK[b.verdict] - VERDICT_RANK[a.verdict])
     .slice(0, 25);
+  // The class helps people judge urgency, but an answer without it is better than none.
+  const classes = await classesForEvents([...new Set(matches.map((m) => m.event))]).catch((error) => {
+    console.warn(`Device check without recall classes: ${error.message}`);
+    return {};
+  });
+  for (const match of matches) match.classification = classes[match.event] ?? null;
   return { matches, searched: results.length, incomplete: total > results.length };
 }
 

@@ -296,6 +296,7 @@ test('answers agent questions with evidence and a caution', async () => {
   assert.match(detail.data.units[0].evidence, /SN100200/);
   const check = await app.checkDeviceAction({ manufacturer: 'Acme Medical', model: 'AP-5000', serial: 'SN100201' });
   assert.equal(check.data.matches[0].verdict, 'affected');
+  assert.equal(check.data.matches[0].classification, 'Class I');
   assert.match(check.data.caution, /not proof/);
 });
 
