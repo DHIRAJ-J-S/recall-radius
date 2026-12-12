@@ -1,0 +1,21 @@
+{
+  "name": "recall-radius",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Finds the hospital devices covered by an FDA recall and tracks each one to closure in Jira.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/events": "^3.0.12",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.3.1"
+  }
+}
