@@ -7,6 +7,9 @@ const queued = [];
 const jiraCalls = [];
 let denied = new Set();
 let recalls = [];
+let issueStatus = 'new';
+let syncAtCreation;
+let classification = 'Class I';
 
 const kvs = {
   get: async (key) => structuredClone(data.get(key)),
@@ -35,11 +38,21 @@ async function requestJira(path, { method = 'GET', body } = {}) {
     return reply(200, { permissions: { [permission]: { havePermission: !denied.has(permission) } } });
   }
   if (path.endsWith('/myself')) return reply(200, { accountId: 'u1', displayName: 'Sam Lee' });
+  if (path.includes('/issuetypes/3')) {
+    return reply(200, { fields: [{ fieldId: 'priority', allowedValues: [{ id: 'p1' }, { id: 'p2' }] }, { fieldId: 'duedate' }, { fieldId: 'labels' }, { fieldId: 'assignee' }] });
+  }
+  if (path.includes('/assignable/search')) return reply(200, [{ accountId: 'owner1' }]);
   if (path.includes('/issuetypes')) return reply(200, { issueTypes: [{ id: '9', name: 'Subtask', subtask: true }, { id: '3', name: 'Task', subtask: false }] });
-  if (path.endsWith('/rest/api/3/issue')) return reply(201, { id: '500', key: 'BIO-1' });
-  if (path.includes('fields=status')) return reply(200, { fields: { status: { statusCategory: { key: 'new' } } } });
-  if (path.endsWith('/transitions') && method === 'GET') return reply(200, { transitions: [{ id: '31', to: { statusCategory: { key: 'done' } } }] });
-  if (path.endsWith('/transitions')) return reply(204);
+  if (path.endsWith('/rest/api/3/issue')) {
+    syncAtCreation = data.get('sync:10')?.status;
+    return reply(201, { id: '500', key: 'BIO-1' });
+  }
+  if (path.includes('fields=status')) return reply(200, { fields: { status: { statusCategory: { key: issueStatus } } } });
+  if (path.endsWith('/transitions') && method === 'GET') return reply(200, { transitions: [{ id: '31', to: { statusCategory: { key: 'done' } } }, { id: '11', to: { statusCategory: { key: 'new' } } }] });
+  if (path.endsWith('/transitions')) {
+    issueStatus = JSON.parse(body).transition.id === '31' ? 'done' : 'new';
+    return reply(204);
+  }
   if (path.endsWith('/comment')) return reply(201, {});
   if (path.includes('/project/')) return reply(200, { id: '10', key: 'BIO' });
   throw new Error(`Unexpected Jira call: ${method} ${path}`);
@@ -61,7 +74,7 @@ mock.module('@forge/api', {
     route: (strings, ...values) => String.raw({ raw: strings }, ...values.map(encodeURIComponent)),
     fetch: async (url) => {
       const isClass = url.includes('/enforcement.json');
-      const results = isClass ? [{ event_id: '900', classification: 'Class I' }] : recalls;
+      const results = isClass ? [{ event_id: '900', classification }] : url.includes('res_event_number') ? recalls : recalls.filter((r) => r.recall_status !== 'Terminated');
       return results.length ? reply(200, { meta: { results: { total: results.length } }, results }) : reply(404);
     },
   },
@@ -91,9 +104,16 @@ beforeEach(() => {
   jiraCalls.length = 0;
   denied = new Set();
   recalls = [recall()];
+  issueStatus = 'new';
+  classification = 'Class I';
 });
 
+const MANUAL = { autoIssues: 'off', dueDays: 7 };
+const created = () => jiraCalls.filter((c) => c.method === 'POST' && c.path.endsWith('/issue'));
+const check = async () => { await app.dailyCheck(); await runQueued(); };
+
 test('takes a recall from import to closure', async () => {
+  await screen('saveSettings', MANUAL);
   assert.equal((await importDevices([device('A1', 'SN100200'), device('A2', 'SN999999'), device('A3', '')])).ok, true);
   await runQueued();
 
@@ -102,6 +122,7 @@ test('takes a recall from import to closure', async () => {
   assert.equal(view.cases.length, 1);
   assert.deepEqual(view.cases[0].counts, { affected: 1, review: 1, not_listed: 1 });
   assert.equal(view.cases[0].classification, 'Class I');
+  assert.deepEqual(view.devices, { affected: 1, reviewOnly: 1 });
 
   assert.deepEqual(await screen('openIssue', { event: '900' }), { ok: true, data: { id: '500', key: 'BIO-1' } });
   await screen('openIssue', { event: '900' });
@@ -115,7 +136,7 @@ test('takes a recall from import to closure', async () => {
   assert.deepEqual(await screen('close', { event: '900' }), { ok: true, data: { issueDone: true } });
 
   const comment = jiraCalls.find((c) => c.path.endsWith('/comment'));
-  assert.match(JSON.stringify(comment.body), /all 2 devices accounted for.*WO 12.*Sam Lee/);
+  assert.match(JSON.stringify(comment.body), /all 2 devices accounted for.*WO 12.*Sam Lee, \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
   const { data: panel } = await screen('issueCase');
   assert.equal(panel.progress.status, 'closed');
 });
@@ -141,24 +162,109 @@ test('comments on the work item when a later check finds more devices', async ()
   await importDevices([device('A1', 'SN100200'), device('A2', 'SN100201')]);
   await runQueued();
   const comment = jiraCalls.find((c) => c.path.endsWith('/comment'));
-  assert.match(JSON.stringify(comment.body), /1 more device to recall 900/);
+  assert.match(JSON.stringify(comment.body), /1 device that needs a decision for recall 900/);
 });
 
-test('opens work items by itself only when that is switched on', async () => {
+test('opens an urgent, assigned and dated work item for an affected Class I device', async () => {
+  await screen('saveSettings', { autoIssues: 'class1', dueDays: 3, owner: 'owner1' });
   await importDevices([device('A1', 'SN100200')]);
   await runQueued();
-  const created = () => jiraCalls.filter((c) => c.method === 'POST' && c.path.endsWith('/issue')).length;
-  assert.equal(created(), 0);
-  await screen('saveSettings', { autoIssues: true });
-  await app.dailyCheck();
+  await check();
+  assert.equal(created().length, 1, 'one issue, however often the check runs');
+  assert.equal(syncAtCreation, 'running', 'the check is not finished until its work items exist');
+  const { fields } = created()[0].body;
+  assert.deepEqual(fields.priority, { id: 'p1' });
+  assert.deepEqual(fields.assignee, { accountId: 'owner1' });
+  assert.deepEqual(fields.labels, ['device-recall', 'fda-class-i']);
+  assert.equal(fields.duedate, new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10));
+});
+
+test('opens nothing by itself for other classes, when switched off, or for the sample', async () => {
+  classification = 'Class II';
+  await importDevices([device('A1', 'SN100200')]);
   await runQueued();
-  assert.equal(created(), 1);
+  assert.equal(created().length, 0);
+  await screen('openIssue', { event: '900' });
+  assert.deepEqual(created()[0].body.fields.priority, { id: 'p2' }, 'not the same priority as Class I');
+  data.clear();
+  jiraCalls.length = 0;
+  classification = 'Class I';
+  await importDevices([device('A1', 'SN100200')]);
+  await screen('saveSettings', MANUAL);
+  await check();
+  assert.equal(created().length, 0);
+
+  data.clear();
+  await screen('importPart', { version: 1, part: 0, rows: [device('A1', 'SN100200')] });
+  await screen('importFinish', { version: 1, parts: 1, count: 1, sample: true });
+  await runQueued();
+  assert.equal(created().length, 0);
+});
+
+test('keeps a case when the FDA ends the recall or leaves it out of its answer', async () => {
+  await screen('saveSettings', MANUAL);
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  recalls = [recall({ recall_status: 'Terminated' })];
+  await check();
+  let { data: view } = await screen('dashboard');
+  assert.equal(view.cases[0].ended, true);
+  assert.equal(view.cases[0].progress.outstanding, 1);
+  recalls = [];
+  await check();
+  ({ data: view } = await screen('dashboard'));
+  assert.equal(view.cases.length, 1);
+});
+
+test('drops an untouched case when the device is no longer owned', async () => {
+  await screen('saveSettings', MANUAL);
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  await importDevices([device('B1', 'SN777777')]);
+  await runQueued();
+  assert.equal((await screen('dashboard')).data.cases.length, 0);
+});
+
+test('locks a closed recall, reopens it with a reason and keeps the history', async () => {
+  await screen('saveSettings', MANUAL);
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  const record = (outcome, note) => screen('record', { event: '900', assetTags: ['A1'], outcome, note });
+  await record('quarantined', '');
+  await record('corrected', 'WO 12');
+  assert.equal((await screen('close', { event: '900' })).ok, true);
+  assert.equal(created().length, 1, 'closing opens a work item to hold the record');
+  assert.equal(issueStatus, 'done');
+  assert.match((await record('removed', 'x')).error, /is closed/);
+
+  assert.match((await screen('reopen', { event: '900', reason: ' ' })).error, /Say why/);
+  assert.deepEqual(await screen('reopen', { event: '900', reason: 'Wrong pump' }), { ok: true, data: { issueMoved: true } });
+  assert.equal(issueStatus, 'new');
+  assert.equal((await record('removed', 'RMA 7')).ok, true);
+
+  const { history } = (await screen('case', { event: '900' })).data;
+  assert.deepEqual(history.map((h) => h.type).sort(), ['closed', 'outcome', 'outcome', 'outcome', 'reopened']);
+  assert.ok(history.some((h) => h.outcome === 'corrected' && h.devices[0].before === 'quarantined'));
+});
+
+test('reopens a closed recall when a check finds another device', async () => {
+  await screen('saveSettings', MANUAL);
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  await screen('record', { event: '900', assetTags: ['A1'], outcome: 'corrected', note: 'WO 12' });
+  await screen('close', { event: '900' });
+  await importDevices([device('A1', 'SN100200'), device('A2', 'SN100201')]);
+  await runQueued();
+  const { data: found } = await screen('case', { event: '900' });
+  assert.equal(found.closed, null);
+  assert.equal(found.progress.outstanding, 1);
+  assert.equal(issueStatus, 'new');
 });
 
 test('refuses people without the right permission', async () => {
   denied = new Set(['ADMINISTER_PROJECTS', 'EDIT_ISSUES']);
   for (const name of ['importPart', 'importFinish', 'saveSettings', 'deleteData']) assert.match((await screen(name, {})).error, /administrators/);
-  for (const name of ['record', 'close', 'scan']) assert.match((await screen(name, { event: '900' })).error, /permission to edit/);
+  for (const name of ['record', 'close', 'reopen', 'scan']) assert.match((await screen(name, { event: '900' })).error, /permission to edit/);
   denied.add('BROWSE_PROJECTS');
   assert.match((await screen('dashboard')).error, /do not have access/);
 });
@@ -169,7 +275,8 @@ test('does not replace equipment while a check is reading it', async () => {
   assert.deepEqual((await screen('inventory')).data.map((d) => d.assetTag), ['A1']);
 });
 
-test('keeps the last results and says so when the FDA service fails', async () => {
+test('keeps the last results and says so when the FDA service fails', async (t) => {
+  t.mock.method(console, 'error', () => {});
   await importDevices([device('A1', 'SN100200')]);
   await runQueued();
   recalls = null; // makes the fake service throw
@@ -190,8 +297,22 @@ test('answers agent questions with evidence and a caution', async () => {
   const check = await app.checkDeviceAction({ manufacturer: 'Acme Medical', model: 'AP-5000', serial: 'SN100201' });
   assert.equal(check.data.matches[0].verdict, 'affected');
   assert.match(check.data.caution, /not proof/);
-  const recorded = await app.recordOutcomeAction({ recallEvent: '900', assetTag: 'A1', outcome: 'removed', note: 'RMA 7' });
-  assert.deepEqual(recorded, { ok: true, data: { assetTag: 'A1', recorded: 'Returned or disposed of' } });
+});
+
+test('an agent can record an outcome only with the code from its own preview', async () => {
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  const wanted = { recallEvent: '900', assetTag: 'A1', outcome: 'removed', note: 'RMA 7' };
+  const outcome = async () => (await screen('case', { event: '900' })).data.units[0].outcome;
+  const { data: preview } = await app.recordOutcomeAction(wanted);
+  assert.equal(preview.saved, false);
+  assert.equal(preview.wouldRecord.serial, 'SN100200');
+  assert.equal(await outcome(), null);
+  const { data: changed } = await app.recordOutcomeAction({ ...wanted, note: 'RMA 8', confirmation: preview.confirmation });
+  assert.equal(changed.saved, false, 'a code does not cover a different note');
+  const { data: saved } = await app.recordOutcomeAction({ ...wanted, confirmation: preview.confirmation });
+  assert.deepEqual(saved, { saved: true, assetTag: 'A1', recorded: 'Returned or disposed of' });
+  assert.equal((await outcome()).note, 'RMA 7');
 });
 
 test('deletes everything it stored', async () => {

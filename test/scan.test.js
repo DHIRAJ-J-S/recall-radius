@@ -24,10 +24,12 @@ test('a record for the exact model decides over a sibling product, in either ord
   }
 });
 
-test('terminated recalls are skipped', () => {
+test('terminated recalls are skipped unless the case is already known', () => {
   const events = new Map();
   collect([{ ...record('Z-1', 'Acme AP-5000', 'SN100999'), recall_status: 'Terminated' }], indexInventory([device]), events);
   assert.equal(events.size, 0);
+  collect([{ ...record('Z-1', 'Acme AP-5000', 'SN100999'), recall_status: 'Terminated' }], indexInventory([device]), events, { finished: true });
+  assert.equal(events.get('900').ended, true);
 });
 
 test('titles drop form headings and catalogue numbers', () => {

@@ -1,4 +1,5 @@
 // Entry points: screens, background jobs and agent actions.
+import { createHash } from 'node:crypto';
 import api from '@forge/api';
 import { Queue } from '@forge/events';
 import Resolver from '@forge/resolver';
@@ -101,7 +102,7 @@ define('dashboard', 'view', async (projectId) => {
     jira.can(projectId, NEEDS.work[0]),
     jira.can(projectId, NEEDS.admin[0]),
   ]);
-  return { inventory: inventory ?? null, sync: { ...sync, busy: isBusy(sync) }, settings, cases: list, canWork, canAdmin };
+  return { inventory: inventory ?? null, sync: { ...sync, busy: isBusy(sync) }, settings, ...list, canWork, canAdmin };
 });
 define('case', 'view', (projectId, { event }) => cases.getCase(projectId, String(event)));
 define('inventory', 'view', (projectId) => store.getInventory(projectId));
@@ -115,6 +116,10 @@ define('close', 'work', async (projectId, { event }) =>
   cases.closeCase(api.asUser(), projectId, String(event), await jira.currentUser())
 );
 
+define('reopen', 'work', async (projectId, { event, reason }) =>
+  cases.reopenCase(api.asUser(), projectId, String(event), { by: (await jira.currentUser()).name, reason })
+);
+
 define('importPart', 'admin', async (projectId, { version, part, rows }) => {
   const wellFormed =
     Number.isSafeInteger(version) && Number.isInteger(part) && part >= 0 && part < MAX_DEVICES &&
@@ -122,6 +127,7 @@ define('importPart', 'admin', async (projectId, { version, part, rows }) => {
   if (!wellFormed) throw new UserError('The import was malformed.');
   const devices = rows.map(cleanRow);
   if (devices.some((d) => !d.assetTag)) throw new UserError('Every device needs an asset tag.');
+  if (part === 0) await store.dropAbandonedUploads(projectId, version);
   await store.saveInventoryPart(projectId, version, part, devices);
 });
 define('importFinish', 'admin', async (projectId, { version, parts, count, sample }, context) => {
@@ -137,7 +143,11 @@ define('scan', 'work', async (projectId) => {
   if (!(await store.getInventoryInfo(projectId))) throw new UserError('Import your equipment first.');
   await startScan(projectId);
 });
-define('saveSettings', 'admin', (projectId, { autoIssues }) => store.saveSettings(projectId, { autoIssues: autoIssues === true }));
+define('saveSettings', 'admin', (projectId, { autoIssues, owner, dueDays }) => {
+  if (!['off', 'class1', 'all'].includes(autoIssues)) throw new UserError('Choose when to open work items.');
+  if (!Number.isInteger(dueDays) || dueDays < 1 || dueDays > 365) throw new UserError('Choose between 1 and 365 days.');
+  return store.saveSettings(projectId, { autoIssues, dueDays, owner: owner ? { accountId: String(owner).slice(0, 128) } : null });
+});
 define('deleteData', 'admin', async (projectId) => {
   if (isBusy(await store.getSync(projectId))) throw new UserError('Wait for the recall check to finish first.');
   await store.deleteProjectData(projectId);
@@ -165,36 +175,47 @@ export async function dailyCheck() {
 }
 
 export async function runScan({ body: { projectId } }) {
-  let grown;
-  try {
-    ({ grown } = await scanProject(projectId));
-  } catch {
-    return; // already logged and shown on the dashboard; the next daily check tries again
-  }
   const app = api.asApp();
-  for (const { event, added, issue } of grown) {
-    const devices = added === 1 ? 'device' : 'devices';
-    const message = `The latest FDA check matched ${added} more ${devices} to recall ${event}. Open RecallRadius to record what was done.`;
-    await jira
-      .addComment(app, issue.id, jira.doc(jira.paragraph(message)))
-      .catch((error) => console.error(`Could not comment on ${issue.key}`, error));
+  // Runs before the check counts as finished, so the screen shows the new work items when it reloads.
+  const followUp = async (grown) => {
+    for (const change of grown) {
+      await cases.reportGrowth(app, projectId, change).catch((error) => console.error(`Could not report new devices for recall ${change.event}`, error));
+    }
+    await openUrgentIssues(app, projectId).catch((error) => console.error('Could not open work items', error));
+  };
+  try {
+    await scanProject(projectId, followUp);
+  } catch {
+    // Already logged and shown on the dashboard. The next daily check tries again.
   }
-  if (!(await store.getSettings(projectId)).autoIssues) return;
-  for (const { event, counts, issue, closed } of await cases.listCases(projectId)) {
-    if (issue || closed || !counts.affected) continue;
-    await cases.openIssue(app, projectId, event).catch((error) => console.error(`Could not open an issue for recall ${event}`, error));
+}
+
+/** Opens work items without being asked, for the recalls the project chose in its settings. */
+async function openUrgentIssues(app, projectId) {
+  const [{ autoIssues, chosen }, inventory] = await Promise.all([store.getSettings(projectId), store.getInventoryInfo(projectId)]);
+  if (autoIssues === 'off') return;
+  // Someone trying the sample should not find work items they did not ask for.
+  if (inventory.sample && !chosen) return;
+  for (const { event, classification, counts, issue, progress } of (await cases.listCases(projectId)).cases) {
+    if (issue || !counts.affected || !progress.outstanding || (autoIssues === 'class1' && classification !== 'Class I')) continue;
+    await cases.openIssue(app, projectId, event).catch((error) => console.error(`Could not open a work item for recall ${event}`, error));
   }
 }
 
 // --- Agent and MCP actions
 
 async function projectFor(payload, level) {
-  const key = String(payload.projectKey || payload.context?.jira?.projectKey || '').trim();
+  const named = String(payload.projectKey ?? '').trim();
+  const key = named || payload.context?.jira?.projectKey;
   if (key) {
     const { id } = await jira.getProjectByKey(key);
-    await requireAccess(id, level);
-    if (!(await store.getProject(id))) throw new UserError(`RecallRadius has no equipment list for project ${key}.`);
-    return id;
+    await requireAccess(id, named ? level : 'view');
+    if (await store.getProject(id)) {
+      await requireAccess(id, level);
+      return id;
+    }
+    if (named) throw new UserError(`RecallRadius has no equipment list for project ${named}.`);
+    // The chat was opened from a project that does not use the app, so look for one that does.
   }
   const visible = [];
   for (const project of await store.getProjects()) {
@@ -214,8 +235,9 @@ export const checkDeviceAction = (payload) => answer(async () => ({ ...(await ch
 export const listRecallsAction = (payload) =>
   answer(async () => {
     const projectId = await projectFor(payload, 'view');
-    const list = (await cases.listCases(projectId)).filter((c) => payload.includeClosed === true || c.progress.status !== 'closed');
-    return { recalls: list.slice(0, 50), total: list.length, lastCheck: await store.getSync(projectId), caution: CAUTION };
+    const { cases: all, devices } = await cases.listCases(projectId);
+    const list = all.filter((c) => payload.includeClosed === true || c.progress.status !== 'closed');
+    return { recalls: list.slice(0, 50), total: list.length, devices, lastCheck: await store.getSync(projectId), caution: CAUTION };
   });
 
 export const getRecallAction = (payload) =>
@@ -225,12 +247,32 @@ export const getRecallAction = (payload) =>
     return { ...found, units: units.slice(0, 100), devicesNotShown: Math.max(0, units.length - 100), caution: CAUTION };
   });
 
+/** Identifies one exact change by one person, so a confirmation cannot be reused for another. */
+const confirmationFor = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8);
+
+/** The first call changes nothing and returns what would be saved. Saving needs the code it returned. */
 export const recordOutcomeAction = (payload) =>
   answer(async () => {
     const projectId = await projectFor(payload, 'work');
     const event = String(payload.recallEvent).trim();
     const assetTag = String(payload.assetTag).trim();
     const change = { assetTags: [assetTag], outcome: payload.outcome, note: payload.note };
-    await cases.recordOutcome(projectId, event, change, await jira.currentUser());
-    return { assetTag, recorded: OUTCOMES[payload.outcome].label };
+    const user = await jira.currentUser();
+    const { evidence, outcomes } = await cases.planOutcome(projectId, event, change);
+    const before = outcomes[store.hashTag(assetTag)];
+    const code = confirmationFor(projectId, event, assetTag, change.outcome, evidence, before?.at ?? '', user.accountId);
+    if (String(payload.confirmation ?? '').trim() !== code) {
+      const device = (await cases.getCase(projectId, event)).units.find((u) => u.assetTag === assetTag);
+      return {
+        saved: false,
+        confirmation: code,
+        wouldRecord: {
+          assetTag, device: device.name || device.model, serial: device.serial, location: device.location, recall: event,
+          outcome: OUTCOMES[change.outcome].label, note: evidence, replaces: before ? OUTCOMES[before.outcome].label : null,
+        },
+        next: 'Nothing has been saved. Show this to the person. If they agree, call again with the same values and this confirmation.',
+      };
+    }
+    await cases.recordOutcome(projectId, event, change, user);
+    return { saved: true, assetTag, recorded: OUTCOMES[change.outcome].label };
   });
