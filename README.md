@@ -98,6 +98,8 @@ before you deploy.
 
 - Equipment lists, matches, outcomes and history are kept in Forge storage, including the names of the people who
   recorded them. A project administrator can delete all of it in **Settings**.
+- Names and account IDs are kept in one record per person. Once a week the app reports those IDs to Atlassian, erases the
+  details of closed accounts and refreshes changed ones.
 - Daily checks send model numbers, catalog numbers and the product part of UDIs to `api.fda.gov`. **Check a device**
   also sends the serial and lot number you type. No names, locations, asset tags or outcomes are sent.
 - Everything read from or written to a project is checked against the Jira permissions of the person using it: browse to
@@ -120,6 +122,10 @@ before you deploy.
 ## Data source
 
 Recall data comes from [openFDA](https://open.fda.gov/apis/device/recall/). openFDA and the FDA do not endorse this app.
+
+## Policies
+
+[Privacy policy](PRIVACY.md) and [terms of service](TERMS.md)
 
 ## License
 
