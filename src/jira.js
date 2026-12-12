@@ -62,11 +62,36 @@ async function pickIssueType(as, projectId) {
   return chosen.id;
 }
 
-export async function createIssue(as, projectId, summary, description) {
+/** Keeps only the extra fields this project's create screen accepts, so none of them can block the issue. */
+async function extraFields(as, projectId, typeId, { urgent, dueDate, owner, labels }) {
+  const { fields = [] } = await request(as, route`/rest/api/3/issue/createmeta/${projectId}/issuetypes/${typeId}?maxResults=200`);
+  const field = (id) => fields.find((f) => f.fieldId === id);
+  const extra = {};
+  // Jira lists priorities from highest to lowest, whatever a site calls them.
+  // Less urgent recalls get the middle one, because some sites use their highest as the default.
+  const priorities = field('priority')?.allowedValues ?? [];
+  const priority = priorities[urgent ? 0 : Math.floor(priorities.length / 2)];
+  if (priority) extra.priority = { id: priority.id };
+  if (dueDate && field('duedate')) extra.duedate = dueDate;
+  if (labels && field('labels')) extra.labels = labels;
+  if (owner && field('assignee') && (await isAssignable(as, projectId, owner))) extra.assignee = { accountId: owner };
+  return extra;
+}
+
+async function isAssignable(as, projectId, accountId) {
+  const people = await request(as, route`/rest/api/3/user/assignable/search?project=${projectId}&accountId=${accountId}`);
+  return people.some((person) => person.accountId === accountId);
+}
+
+export async function createIssue(as, projectId, summary, description, wanted) {
   const issuetype = { id: await pickIssueType(as, projectId) };
+  const extra = await extraFields(as, projectId, issuetype.id, wanted).catch((error) => {
+    console.warn(`Created without owner, priority and due date: ${error.message}`);
+    return {};
+  });
   const { id, key } = await request(as, route`/rest/api/3/issue`, {
     method: 'POST',
-    body: { fields: { project: { id: projectId }, issuetype, summary, description } },
+    body: { fields: { project: { id: projectId }, issuetype, summary, description, ...extra } },
   });
   return { id, key };
 }
@@ -74,15 +99,16 @@ export async function createIssue(as, projectId, summary, description) {
 export const addComment = (as, issueId, body) =>
   request(as, route`/rest/api/3/issue/${issueId}/comment`, { method: 'POST', body: { body } });
 
-/** Moves an issue to a done status. Returns false when its workflow offers no direct way there. */
-export async function finishIssue(as, issueId) {
+/** Moves an issue in or out of a done status. Returns false when its workflow offers no direct way there. */
+export async function moveIssue(as, issueId, toDone) {
+  const isThere = (status) => (status.statusCategory.key === 'done') === toDone;
   const { fields } = await request(as, route`/rest/api/3/issue/${issueId}?fields=status`);
-  if (fields.status.statusCategory.key === 'done') return true;
+  if (isThere(fields.status)) return true;
   const { transitions } = await request(as, route`/rest/api/3/issue/${issueId}/transitions`);
-  const done = transitions.find((t) => t.to.statusCategory.key === 'done');
-  if (!done) return false;
+  const step = transitions.find((t) => isThere(t.to));
+  if (!step) return false;
   try {
-    await request(as, route`/rest/api/3/issue/${issueId}/transitions`, { method: 'POST', body: { transition: { id: done.id } } });
+    await request(as, route`/rest/api/3/issue/${issueId}/transitions`, { method: 'POST', body: { transition: { id: step.id } } });
     return true;
   } catch (error) {
     if (error.status === 400) return false; // the transition needs fields only a person can fill in
