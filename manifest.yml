@@ -10,6 +10,7 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:jira-user
+    - report:personal-data
   external:
     fetch:
       backend:
@@ -44,6 +45,9 @@ modules:
     - key: daily-check
       function: daily-check-fn
       interval: day
+    - key: report-people
+      function: report-people-fn
+      interval: week
 
   consumer:
     - key: scan-consumer
@@ -213,6 +217,8 @@ modules:
       handler: index.screens
     - key: daily-check-fn
       handler: index.dailyCheck
+    - key: report-people-fn
+      handler: index.reportPeople
     - key: run-scan
       handler: index.runScan
       timeoutSeconds: 900

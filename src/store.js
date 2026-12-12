@@ -11,6 +11,10 @@
 //   outcome:<p>:<e>:<h>   what was done about one device
 //   log:<p>:<e>:<t>:<r>   one history entry, never changed once written
 //   issue:<i>             { projectId, event }         finds the case from a Jira issue
+//   person:<p>:<k>        { accountId, name, updatedAt }
+//
+// Names and account IDs live only in person records. Everything else refers to a person by key,
+// so deleting one record removes that person from the whole app.
 import { createHash, randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { UserError } from './jira.js';
@@ -41,10 +45,41 @@ const deleteByPrefix = async (prefix) => deleteKeys((await listByPrefix(prefix))
 export const getProjects = async () => (await listByPrefix('project:')).map(({ value }) => value);
 export const getProject = (projectId) => kvs.get(`project:${projectId}`);
 export const DEFAULT_SETTINGS = { autoIssues: 'class1', owner: null, dueDays: 7 };
-export const getSettings = async (projectId) => ({ ...DEFAULT_SETTINGS, ...(await kvs.get(`settings:${projectId}`)) });
-export const saveSettings = (projectId, settings) => kvs.set(`settings:${projectId}`, { ...settings, chosen: true });
+export async function getSettings(projectId) {
+  const settings = { ...DEFAULT_SETTINGS, ...(await kvs.get(`settings:${projectId}`)) };
+  const owner = settings.owner && (await kvs.get(`person:${projectId}:${settings.owner}`));
+  return { ...settings, owner: owner ? { accountId: owner.accountId } : null };
+}
+/** `ownerId` is an Atlassian account ID, or null for nobody. */
+export async function saveSettings(projectId, { ownerId, ...settings }) {
+  const owner = ownerId ? await rememberPerson(projectId, { accountId: ownerId }) : null;
+  await kvs.set(`settings:${projectId}`, { ...settings, owner, chosen: true });
+}
 export const getSync = async (projectId) => (await kvs.get(`sync:${projectId}`)) ?? { status: 'never' };
 export const saveSync = (projectId, sync) => kvs.set(`sync:${projectId}`, sync);
+
+// --- People
+
+/** Stands in for a person when the app itself acted. */
+export const APP = 'app';
+
+/** Saves a person's details and returns the key other records use for them. */
+export async function rememberPerson(projectId, { accountId, name }) {
+  const known = (await listByPrefix(`person:${projectId}:`)).find(({ value }) => value.accountId === accountId);
+  const key = known?.key.split(':')[2] ?? randomUUID();
+  await kvs.set(`person:${projectId}:${key}`, { accountId, name: name ?? known?.value.name ?? null, updatedAt: new Date().toISOString() });
+  return key;
+}
+
+/** Returns a function that turns a person key into a name. */
+export async function getNames(projectId) {
+  const people = new Map((await listByPrefix(`person:${projectId}:`)).map(({ key, value }) => [key.split(':')[2], value.name]));
+  return (key) => (key === APP ? 'RecallRadius' : people.get(key) ?? 'Former user');
+}
+
+export const getAllPeople = () => listByPrefix('person:');
+export const savePerson = (key, person) => kvs.set(key, person);
+export const forgetPerson = (key) => kvs.delete(key);
 
 // --- Inventory. A new version is written in full before it replaces the old one.
 
@@ -163,6 +198,6 @@ export const findByIssue = (issueId) => kvs.get(`issue:${issueId}`);
 export async function deleteProjectData(projectId) {
   const links = (await listByPrefix('issue:')).filter(({ value }) => value.projectId === projectId).map(({ key }) => key);
   await deleteKeys(links);
-  for (const kind of ['devices', 'units', 'case', 'state', 'outcome', 'log', 'reserve']) await deleteByPrefix(`${kind}:${projectId}:`);
+  for (const kind of ['devices', 'units', 'case', 'state', 'outcome', 'log', 'reserve', 'person']) await deleteByPrefix(`${kind}:${projectId}:`);
   await deleteKeys(['inventory', 'settings', 'sync', 'project'].map((kind) => `${kind}:${projectId}`));
 }

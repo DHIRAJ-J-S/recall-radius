@@ -10,10 +10,10 @@ const ROWS_PER_COMMENT = 60;
 
 const fdaLink = (id) => `https://www.accessdata.fda.gov/scripts/cdrh/cfdocs/cfRES/res.cfm?id=${id}`;
 
-const overview = ({ found, state, outcomes }) => {
+const overview = ({ found, state, outcomes }, nameOf) => {
   const { event, firm, title, reason, posted, classification, counts, required, ended = false, isNew = false } = found;
   const progress = summarize(required, state, outcomes);
-  return { event, firm, title, reason, posted, classification, counts, ended, isNew, issue: state.issue ?? null, closed: state.closed ?? null, progress };
+  return { event, firm, title, reason, posted, classification, counts, ended, isNew, issue: state.issue ?? null, closed: state.closed ? { ...state.closed, by: nameOf(state.closed.by) } : null, progress };
 };
 
 const CLASS_ORDER = { 'Class I': 0, 'Class II': 1, 'Class III': 2 };
@@ -21,8 +21,8 @@ const STATUS_ORDER = { new: 0, in_progress: 0, closed: 1 };
 
 /** Every case, most urgent first, with the number of separate devices behind them. */
 export async function listCases(projectId) {
-  const loaded = await store.loadCases(projectId);
-  const cases = loaded.map(overview).sort(
+  const [loaded, nameOf] = await Promise.all([store.loadCases(projectId), store.getNames(projectId)]);
+  const cases = loaded.map((one) => overview(one, nameOf)).sort(
     (a, b) =>
       STATUS_ORDER[a.progress.status] - STATUS_ORDER[b.progress.status] ||
       Number(b.progress.urgent > 0) - Number(a.progress.urgent > 0) ||
@@ -41,14 +41,15 @@ async function load(projectId, event) {
 }
 
 export async function getCase(projectId, event) {
-  const loaded = await load(projectId, event);
+  const [loaded, nameOf] = await Promise.all([load(projectId, event), store.getNames(projectId)]);
   const units = (await store.getUnits(projectId, loaded.found)).map((unit) => {
-    const outcome = loaded.outcomes[store.hashTag(unit.assetTag)] ?? null;
+    const saved = loaded.outcomes[store.hashTag(unit.assetTag)];
+    const outcome = saved ? { ...saved, by: nameOf(saved.by) } : null;
     return { ...unit, outcome, resolved: unit.verdict === 'not_listed' || isResolved(unit.verdict, outcome) };
   });
   const { recalls, action } = loaded.found;
-  const history = await store.getLog(projectId, event);
-  return { ...overview(loaded), action, recalls: recalls.map((r) => ({ ...r, url: fdaLink(r.id) })), units, history };
+  const history = (await store.getLog(projectId, event)).map((entry) => ({ ...entry, by: nameOf(entry.by) }));
+  return { ...overview(loaded, nameOf), action, recalls: recalls.map((r) => ({ ...r, url: fdaLink(r.id) })), units, history };
 }
 
 function checkChange({ assetTags, outcome, note }) {
@@ -76,17 +77,18 @@ export async function planOutcome(projectId, event, change) {
 
 export async function recordOutcome(projectId, event, change, user) {
   const { tags, evidence, outcomes, required } = await planOutcome(projectId, event, change);
+  const by = await store.rememberPerson(projectId, user);
   const at = new Date().toISOString();
   // The history entry goes first, so no outcome can change without leaving a trace.
   await store.addLog(projectId, event, {
-    type: 'outcome', outcome: change.outcome, note: evidence, by: user.name,
+    type: 'outcome', outcome: change.outcome, note: evidence, by,
     devices: tags.map((tag) => ({ assetTag: tag, before: outcomes[store.hashTag(tag)]?.outcome ?? null })),
   });
   for (let i = 0; i < tags.length; i += 20) {
     await Promise.all(
       tags.slice(i, i + 20).map((tag) =>
         store.saveOutcome(projectId, event, tag, {
-          outcome: change.outcome, note: evidence, verdict: required[store.hashTag(tag)], by: user.name, accountId: user.accountId, at,
+          outcome: change.outcome, note: evidence, verdict: required[store.hashTag(tag)], by, at,
         })
       )
     );
@@ -139,10 +141,10 @@ export async function openIssue(as, projectId, event) {
   }
 }
 
-async function writeClosureRecord(as, issue, units, outcomes) {
+async function writeClosureRecord(as, issue, units, outcomes, nameOf) {
   const rows = units.map((u) => {
     const o = outcomes[store.hashTag(u.assetTag)];
-    return [u.assetTag, u.serial || u.lot, OUTCOMES[o.outcome].label, o.note.slice(0, 200), `${o.by}, ${o.at.slice(0, 16).replace('T', ' ')} UTC`];
+    return [u.assetTag, u.serial || u.lot, OUTCOMES[o.outcome].label, o.note.slice(0, 200), `${nameOf(o.by)}, ${o.at.slice(0, 16).replace('T', ' ')} UTC`];
   });
   for (let i = 0; i < rows.length; i += ROWS_PER_COMMENT) {
     const title = i ? 'Closure record, continued' : `Closure record: all ${rows.length} devices accounted for`;
@@ -161,23 +163,25 @@ export async function closeCase(as, projectId, event, user) {
   // The closure record has to live in Jira, so a case closed without a work item gets one now.
   const issue = state.issue ?? (await openIssue(as, projectId, event));
   const units = (await store.getUnits(projectId, found)).filter((u) => u.verdict !== 'not_listed');
-  await writeClosureRecord(as, issue, units, outcomes);
+  await writeClosureRecord(as, issue, units, outcomes, await store.getNames(projectId));
   const issueDone = await jira.moveIssue(as, issue.id, true);
-  await store.addLog(projectId, event, { type: 'closed', by: user.name });
-  await store.saveState(projectId, event, { issue, closed: { by: user.name, at: new Date().toISOString() } });
+  const by = await store.rememberPerson(projectId, user);
+  await store.addLog(projectId, event, { type: 'closed', by });
+  await store.saveState(projectId, event, { issue, closed: { by, at: new Date().toISOString() } });
   return { issueDone };
 }
 
-/** Reopens a closed case and takes its work item out of done. Returns false if Jira would not move it. */
-export async function reopenCase(as, projectId, event, { by, reason }) {
+/** Reopens a closed case and takes its work item out of done. Without a user, the app itself is reopening it. */
+export async function reopenCase(as, projectId, event, { user, reason }) {
   const why = String(reason ?? '').trim().slice(0, MAX_NOTE);
   if (!why) throw new UserError('Say why this recall is being reopened.');
   const { state } = await load(projectId, event);
   if (!state.closed) throw new UserError(`Recall ${event} is not closed.`);
+  const by = user ? await store.rememberPerson(projectId, user) : store.APP;
   await store.addLog(projectId, event, { type: 'reopened', by, note: why });
   await store.saveState(projectId, event, { issue: state.issue });
   if (!state.issue) return { issueMoved: true };
-  await jira.addComment(as, state.issue.id, jira.doc(jira.paragraph(`Reopened by ${by}. ${why}`)));
+  await jira.addComment(as, state.issue.id, jira.doc(jira.paragraph(`Reopened by ${user?.name ?? 'RecallRadius'}. ${why}`)));
   return { issueMoved: await jira.moveIssue(as, state.issue.id, false) };
 }
 
@@ -185,6 +189,6 @@ export async function reopenCase(as, projectId, event, { by, reason }) {
 export async function reportGrowth(as, projectId, { event, added }) {
   const reason = `The latest FDA check found ${added} ${added === 1 ? 'device that needs' : 'devices that need'} a decision for recall ${event}.`;
   const { state } = await load(projectId, event);
-  if (state.closed) return reopenCase(as, projectId, event, { by: 'RecallRadius', reason });
+  if (state.closed) return reopenCase(as, projectId, event, { reason });
   if (state.issue) await jira.addComment(as, state.issue.id, jira.doc(jira.paragraph(`${reason} Open RecallRadius to record what was done.`)));
 }

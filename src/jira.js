@@ -37,6 +37,15 @@ export async function currentUser() {
   return { accountId, name: displayName };
 }
 
+/** The current name of an account, or null if it no longer exists. */
+export async function getUserName(as, accountId) {
+  const user = await request(as, route`/rest/api/3/user?accountId=${accountId}`).catch((error) => {
+    if (error.status === 404) return null;
+    throw error;
+  });
+  return user?.displayName ?? null;
+}
+
 // --- Atlassian Document Format
 
 const text = (value, marks) => ({ type: 'text', text: String(value), ...(marks ? { marks } : {}) });

@@ -10,6 +10,8 @@ let recalls = [];
 let issueStatus = 'new';
 let syncAtCreation;
 let classification = 'Class I';
+let reported = [];
+let accountChanges = [];
 
 const kvs = {
   get: async (key) => structuredClone(data.get(key)),
@@ -41,6 +43,7 @@ async function requestJira(path, { method = 'GET', body } = {}) {
   if (path.includes('/issuetypes/3')) {
     return reply(200, { fields: [{ fieldId: 'priority', allowedValues: [{ id: 'p1' }, { id: 'p2' }] }, { fieldId: 'duedate' }, { fieldId: 'labels' }, { fieldId: 'assignee' }] });
   }
+  if (path.includes('/rest/api/3/user?')) return path.endsWith('gone') ? reply(404) : reply(200, { displayName: 'Sam Park' });
   if (path.includes('/assignable/search')) return reply(200, [{ accountId: 'owner1' }]);
   if (path.includes('/issuetypes')) return reply(200, { issueTypes: [{ id: '9', name: 'Subtask', subtask: true }, { id: '3', name: 'Task', subtask: false }] });
   if (path.endsWith('/rest/api/3/issue')) {
@@ -71,6 +74,7 @@ mock.module('@forge/resolver', {
 mock.module('@forge/api', {
   defaultExport: { asUser: () => client, asApp: () => client },
   namedExports: {
+    privacy: { reportPersonalData: async (accounts) => { reported.push(...accounts); return accountChanges; } },
     route: (strings, ...values) => String.raw({ raw: strings }, ...values.map(encodeURIComponent)),
     fetch: async (url) => {
       const isClass = url.includes('/enforcement.json');
@@ -106,6 +110,8 @@ beforeEach(() => {
   recalls = [recall()];
   issueStatus = 'new';
   classification = 'Class I';
+  reported = [];
+  accountChanges = [];
 });
 
 const MANUAL = { autoIssues: 'off', dueDays: 7 };
@@ -322,4 +328,36 @@ test('deletes everything it stored', async () => {
   await screen('openIssue', { event: '900' });
   assert.equal((await screen('deleteData')).ok, true);
   assert.deepEqual([...data.keys()], []);
+});
+
+test('keeps names in one place, refreshes changed accounts and erases closed ones', async () => {
+  await screen('saveSettings', { ...MANUAL, owner: 'owner1' });
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  await screen('record', { event: '900', assetTags: ['A1'], outcome: 'corrected', note: 'WO 12' });
+  await screen('close', { event: '900' });
+  for (const [key, value] of data) {
+    if (!key.startsWith('person:')) assert.doesNotMatch(JSON.stringify(value), /Sam Lee|"u1"|owner1/, key);
+  }
+  const names = async () => {
+    const { data: view } = await screen('case', { event: '900' });
+    return [view.closed.by, view.units[0].outcome.by, ...view.history.map((h) => h.by)];
+  };
+  assert.deepEqual(new Set(await names()), new Set(['Sam Lee']));
+
+  accountChanges = [{ accountId: 'u1', status: 'updated' }];
+  await app.reportPeople();
+  assert.deepEqual(reported.map((r) => r.accountId).sort(), ['owner1', 'u1']);
+  assert.deepEqual(new Set(await names()), new Set(['Sam Park']));
+
+  accountChanges = [{ accountId: 'u1', status: 'closed' }, { accountId: 'owner1', status: 'closed' }];
+  await app.reportPeople();
+  assert.deepEqual(new Set(await names()), new Set(['Former user']));
+  const { data: view } = await screen('dashboard');
+  assert.equal(view.settings.owner, null);
+  assert.equal(view.cases[0].progress.status, 'closed', 'the record itself stays');
+
+  reported = [];
+  await app.reportPeople();
+  assert.deepEqual(reported, [], 'nobody is left to report');
 });

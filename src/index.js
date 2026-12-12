@@ -1,6 +1,6 @@
 // Entry points: screens, background jobs and agent actions.
 import { createHash } from 'node:crypto';
-import api from '@forge/api';
+import api, { privacy } from '@forge/api';
 import { Queue } from '@forge/events';
 import Resolver from '@forge/resolver';
 import * as cases from './cases.js';
@@ -123,7 +123,7 @@ define('close', 'work', async (projectId, { event }) =>
 );
 
 define('reopen', 'work', async (projectId, { event, reason }) =>
-  cases.reopenCase(api.asUser(), projectId, String(event), { by: (await jira.currentUser()).name, reason })
+  cases.reopenCase(api.asUser(), projectId, String(event), { user: await jira.currentUser(), reason })
 );
 
 define('importPart', 'admin', async (projectId, { version, part, rows }) => {
@@ -152,7 +152,7 @@ define('scan', 'work', async (projectId) => {
 define('saveSettings', 'admin', (projectId, { autoIssues, owner, dueDays }) => {
   if (!['off', 'class1', 'all'].includes(autoIssues)) throw new UserError('Choose when to open work items.');
   if (!Number.isInteger(dueDays) || dueDays < 1 || dueDays > 365) throw new UserError('Choose between 1 and 365 days.');
-  return store.saveSettings(projectId, { autoIssues, dueDays, owner: owner ? { accountId: String(owner).slice(0, 128) } : null });
+  return store.saveSettings(projectId, { autoIssues, dueDays, ownerId: owner ? String(owner).slice(0, 128) : null });
 });
 define('deleteData', 'admin', async (projectId) => {
   if (isBusy(await store.getSync(projectId))) throw new UserError('Wait for the recall check to finish first.');
@@ -176,6 +176,28 @@ export async function dailyCheck() {
       if (!isBusy(await store.getSync(id))) await startScan(id);
     } catch (error) {
       console.error(`Could not start the daily check for project ${id}`, error);
+    }
+  }
+}
+
+/** Tells Atlassian whose details are stored, then erases closed accounts and refreshes changed ones. */
+export async function reportPeople() {
+  const people = await store.getAllPeople();
+  const oldest = new Map();
+  for (const { value: { accountId, updatedAt } } of people) {
+    if (!oldest.has(accountId) || updatedAt < oldest.get(accountId)) oldest.set(accountId, updatedAt);
+  }
+  if (!oldest.size) return;
+  const changes = await privacy.reportPersonalData([...oldest].map(([accountId, updatedAt]) => ({ accountId, updatedAt })));
+  const statusOf = new Map((changes ?? []).map(({ accountId, status }) => [accountId, status]));
+  for (const { key, value } of people) {
+    const status = statusOf.get(value.accountId);
+    try {
+      const name = status === 'updated' ? await jira.getUserName(api.asApp(), value.accountId) : null;
+      if (name) await store.savePerson(key, { ...value, name: value.name && name, updatedAt: new Date().toISOString() });
+      else if (status) await store.forgetPerson(key);
+    } catch (error) {
+      console.error('Could not refresh a person. The next report tries again.', error);
     }
   }
 }
