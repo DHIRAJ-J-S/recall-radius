@@ -1,6 +1,5 @@
 app:
-  # Replaced by `forge register` with your own app ID.
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  id: ari:cloud:ecosystem::app/12fb3b44-5ef2-4584-aa79-b30a12943465
   runtime:
     name: nodejs22.x
     memoryMB: 1024
@@ -14,7 +13,7 @@ permissions:
   external:
     fetch:
       backend:
-        - https://api.fda.gov
+        - address: https://api.fda.gov
 
 resources:
   - key: dashboard
@@ -43,7 +42,7 @@ modules:
 
   scheduledTrigger:
     - key: daily-check
-      function: daily-check
+      function: daily-check-fn
       interval: day
 
   consumer:
@@ -54,7 +53,8 @@ modules:
   rovo:agent:
     - key: recall-coordinator
       name: Recall Coordinator
-      description: Answers whether a device is recalled, shows what is outstanding, and records what was done.
+      description: Answers whether a device is recalled, shows what is outstanding,
+        and records what was done.
       prompt: |
         You help hospital equipment staff deal with FDA medical device recalls.
 
@@ -92,11 +92,12 @@ modules:
   action:
     - key: check-device
       name: Check a device
-      function: check-device
+      function: check-device-fn
       actionVerb: GET
       description: >-
-        Checks one device against live FDA recalls and returns a verdict with the recall text behind it. Needs the
-        manufacturer and a model, catalog number or UDI. Add the serial or lot number if known.
+        Checks one device against live FDA recalls and returns a verdict with
+        the recall text behind it. Needs the manufacturer and a model, catalog
+        number or UDI. Add the serial or lot number if known.
       inputs:
         manufacturer:
           title: Manufacturer
@@ -130,11 +131,12 @@ modules:
           description: Unique device identifier from the barcode label
     - key: list-recalls
       name: List recalls
-      function: list-recalls
+      function: list-recalls-fn
       actionVerb: GET
       description: >-
-        Lists the recalls that touch this hospital's equipment, most urgent first, with how many devices are affected,
-        need review and are still outstanding.
+        Lists the recalls that touch this hospital's equipment, most urgent
+        first, with how many devices are affected, need review and are still
+        outstanding.
       inputs:
         projectKey:
           title: Project key
@@ -148,11 +150,12 @@ modules:
           description: Set to true to include recalls that are already closed
     - key: get-recall
       name: Get recall details
-      function: get-recall
+      function: get-recall-fn
       actionVerb: GET
       description: >-
-        Gets one recall from the hospital's list, with the instructions in the FDA record, each matched device, its
-        location, the evidence for the match and what was done about it.
+        Gets one recall from the hospital's list, with the instructions in the
+        FDA record, each matched device, its location, the evidence for the
+        match and what was done about it.
       inputs:
         recallEvent:
           title: Recall event number
@@ -166,11 +169,11 @@ modules:
           description: Jira project key. Only needed when several projects use RecallRadius.
     - key: record-outcome
       name: Record an outcome
-      function: record-outcome
+      function: record-outcome-fn
       actionVerb: UPDATE
       description: >-
-        Records what was done about one device in a recall. Ask the person to confirm the asset tag, outcome and note
-        before using this.
+        Records what was done about one device in a recall. Ask the person to
+        confirm the asset tag, outcome and note before using this.
       inputs:
         recallEvent:
           title: Recall event number
@@ -191,7 +194,8 @@ modules:
           title: Note
           type: string
           required: false
-          description: How it was confirmed, such as a work order number. Required for every outcome except quarantined.
+          description: How it was confirmed, such as a work order number. Required for
+            every outcome except quarantined.
         projectKey:
           title: Project key
           type: string
@@ -201,16 +205,16 @@ modules:
   function:
     - key: screens
       handler: index.screens
-    - key: daily-check
+    - key: daily-check-fn
       handler: index.dailyCheck
     - key: run-scan
       handler: index.runScan
       timeoutSeconds: 900
-    - key: check-device
+    - key: check-device-fn
       handler: index.checkDeviceAction
-    - key: list-recalls
+    - key: list-recalls-fn
       handler: index.listRecallsAction
-    - key: get-recall
+    - key: get-recall-fn
       handler: index.getRecallAction
-    - key: record-outcome
+    - key: record-outcome-fn
       handler: index.recordOutcomeAction
