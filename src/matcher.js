@@ -248,7 +248,7 @@ export function matchDevice(prepared, device) {
     return { verdict: 'review', why: `${unit.why} ${product.doubt ?? 'The number is short, so confirm it is not a coincidence.'}`, evidence: unit.evidence };
   }
   const evidence = listed(prepared.code || prepared.product);
-  if (!product.sure) return { verdict: 'review', why: product.doubt, evidence: listed(prepared.product) };
+  if (!product.sure) return { verdict: 'review', why: product.doubt, evidence: listed(prepared.product), nameOnly: product.by === 'name' };
 
   if (prepared.allUnits) {
     const { at, length, qualified } = prepared.allUnits;

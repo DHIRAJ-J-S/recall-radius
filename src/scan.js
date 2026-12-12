@@ -34,7 +34,7 @@ const clean = (text, limit) => {
 
 export function titleOf(product) {
   const flat = clean(product, 1000).replace(/^(?:(?:brand|generic|product|trade|device)\s+name\s*:\s*)+/i, '');
-  return clean(flat.split(/;|\. |, (?=REF|Model|Item|Catalog|v\d)|\s(?:Model|Product Name|Generic Name|Software Version)\b.*:/i)[0], 90);
+  return clean(flat.split(/;|\. |\sREF\b|, (?=REF|Model|Item|Catalog|v\d)|\s(?:Model|Product Name|Generic Name|Software Version)\b.*:/i)[0], 90);
 }
 
 /** Adds the matches from one page of FDA records to `events`. */
@@ -43,8 +43,9 @@ export function collect(records, index, events) {
     if (record.recall_status === 'Terminated' || !record.res_event_number) continue;
     const prepared = prepareRecall(record);
     for (const device of candidates(prepared, index)) {
-      const match = matchDevice(prepared, device);
-      if (!match) continue;
+      const result = matchDevice(prepared, device);
+      if (!result) continue;
+      const { nameOnly = false, ...match } = result;
       const event = record.res_event_number;
       if (!events.has(event)) {
         events.set(event, {
@@ -56,12 +57,20 @@ export function collect(records, index, events) {
           posted: record.event_date_posted ?? '',
           recalls: new Map(),
           units: new Map(),
+          nameOnly: new Set(),
         });
       }
       const entry = events.get(event);
       entry.recalls.set(record.product_res_number, { number: record.product_res_number, id: record.cfres_id, product: clean(record.product_description, 300) });
+      // One event often covers several products. A record that names this exact model decides over
+      // a sibling record that only shares words with the device's name.
       const previous = entry.units.get(device.assetTag);
-      if (!previous || VERDICT_RANK[match.verdict] > VERDICT_RANK[previous.verdict]) {
+      const wasNameOnly = entry.nameOnly.has(device.assetTag);
+      const stronger =
+        !previous || (wasNameOnly === nameOnly ? VERDICT_RANK[match.verdict] > VERDICT_RANK[previous.verdict] : wasNameOnly);
+      if (stronger) {
+        if (nameOnly) entry.nameOnly.add(device.assetTag);
+        else entry.nameOnly.delete(device.assetTag);
         const { assetTag, name, manufacturer, model, serial, lot, location } = device;
         entry.units.set(assetTag, { assetTag, name, manufacturer, model, serial, lot, location, recall: record.product_res_number, ...match });
       }
