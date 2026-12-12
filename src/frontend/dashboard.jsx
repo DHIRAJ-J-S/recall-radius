@@ -1,11 +1,12 @@
 import { showFlag } from '@forge/bridge';
 import ForgeReconciler, {
-  Box, Button, ButtonGroup, DynamicTable, EmptyState, ErrorMessage, FilePicker, Heading, Inline, Label, Link, List, ListItem, LoadingButton,
-  Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition, SectionMessage, Spinner, Stack, Strong, Tab, TabList,
-  TabPanel, Tabs, Text, Textfield, Toggle, xcss,
+  Box, Button, ButtonGroup, DynamicTable, EmptyState, ErrorMessage, FilePicker, Heading, Inline, Label, Link, List, ListItem, LoadingButton, Lozenge,
+  Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition, Pressable, SectionMessage, Select,
+  Spinner, Stack, Strong, Tab, TabList, TabPanel, Tabs, Text, TextArea, Textfield, UserPicker, xcss,
 } from '@forge/react';
 import React, { useCallback, useEffect, useState } from 'react';
-import { decodeFile, parseInventory } from '../csv.js';
+import { decodeFile, isIdentifiable, parseInventory } from '../csv.js';
+import { OUTCOMES } from '../progress.js';
 import { SAMPLE_CSV } from '../sample.js';
 import { DeviceTable, Progress, RecallClass, Verdict, call, formatDate, sortKey } from './shared.jsx';
 
@@ -15,6 +16,7 @@ const POLL_MS = 4000;
 const card = xcss({
   padding: 'space.200', borderRadius: 'radius.large', borderWidth: 'border.width', borderStyle: 'solid', borderColor: 'color.border', width: '100%',
 });
+const titleButton = xcss({ padding: 'space.0', backgroundColor: 'color.background.neutral.subtle', textAlign: 'start', width: '100%' });
 const page = xcss({ paddingBlock: 'space.200' });
 
 const notify = (title, type = 'success', description) =>
@@ -60,10 +62,17 @@ const Figure = ({ value, label }) => (
 
 const STATUS = { new: 'Not started', in_progress: 'In progress', closed: 'Closed' };
 const CLASS_RANK = { 'Class I': 1, 'Class II': 2, 'Class III': 3 };
+const isClosed = (c) => c.progress.status === 'closed';
+const VIEWS = [
+  { value: 'act', label: 'Act now', keep: (c) => !isClosed(c) && c.progress.urgent > 0, empty: 'No device is waiting for action. Check the recalls that need review.' },
+  { value: 'review', label: 'Needs review', keep: (c) => !isClosed(c) && !c.progress.urgent, empty: 'Nothing needs review.' },
+  { value: 'closed', label: 'Closed', keep: isClosed, empty: 'No recall has been closed yet.' },
+];
 
-function RecallList({ cases, onOpen }) {
-  const open = cases.filter((c) => c.progress.status !== 'closed');
-  const sum = (pick) => open.reduce((total, c) => total + pick(c), 0);
+function RecallList({ cases, devices, onOpen }) {
+  const [chosen, setChosen] = useState(null);
+  const view = VIEWS.find((v) => v.value === chosen) ?? VIEWS.find((v) => cases.some(v.keep)) ?? VIEWS[0];
+  const shown = cases.filter(view.keep);
   const head = {
     cells: [
       { key: 'class', content: 'Class', isSortable: true, width: 10 },
@@ -74,7 +83,7 @@ function RecallList({ cases, onOpen }) {
       { key: 'issue', content: 'Work item', width: 14 },
     ],
   };
-  const rows = cases.map((c) => ({
+  const rows = shown.map((c) => ({
     key: c.event,
     cells: [
       { key: sortKey('class', CLASS_RANK[c.classification] ?? 4), content: <RecallClass value={c.classification} /> },
@@ -82,7 +91,8 @@ function RecallList({ cases, onOpen }) {
         key: sortKey('recall', c.title),
         content: (
           <Stack space="space.050">
-            <Button appearance="link" spacing="none" onClick={() => onOpen(c.event)}>{c.title}</Button>
+            <Pressable xcss={titleButton} onClick={() => onOpen(c.event)}><Text color="color.link" weight="medium">{c.title}</Text></Pressable>
+            {c.isNew && <Lozenge appearance="new">New since the last check</Lozenge>}
             <Text size="small" color="color.text.subtle">{`${c.firm}, posted ${formatDate(c.posted)}`}</Text>
           </Stack>
         ),
@@ -104,12 +114,91 @@ function RecallList({ cases, onOpen }) {
   return (
     <Stack space="space.300">
       <Inline space="space.200">
-        <Figure value={open.length} label="Open recalls on your equipment" />
-        <Figure value={sum((c) => c.counts.affected)} label="Affected matches" />
-        <Figure value={sum((c) => c.counts.review)} label="Matches to review" />
-        <Figure value={sum((c) => c.progress.outstanding)} label="Still to deal with" />
+        <Figure value={devices.affected} label={devices.affected === 1 ? 'affected device needs action' : 'affected devices need action'} />
+        <Figure value={devices.reviewOnly} label={devices.reviewOnly === 1 ? 'more device needs a person to check it' : 'more devices need a person to check them'} />
+        <Figure value={cases.filter((c) => !isClosed(c)).length} label="open recalls touch your equipment" />
       </Inline>
-      <DynamicTable label="Recalls on your equipment" head={head} rows={rows} rowsPerPage={20} />
+      <ButtonGroup label="Filter recalls">
+        {VIEWS.map((v) => (
+          <Button key={v.value} isSelected={view.value === v.value} onClick={() => setChosen(v.value)}>{`${v.label} (${cases.filter(v.keep).length})`}</Button>
+        ))}
+      </ButtonGroup>
+      <DynamicTable
+        key={view.value}
+        label="Recalls on your equipment"
+        head={head}
+        rows={rows}
+        rowsPerPage={10}
+        emptyView={<Box padding="space.200"><Text>{view.empty}</Text></Box>}
+      />
+    </Stack>
+  );
+}
+
+const PREVIEW = 320;
+
+/** Long FDA text, cut short until someone asks for all of it. */
+function LongText({ children }) {
+  const [open, setOpen] = useState(false);
+  if (children.length <= PREVIEW + 80) return <Text>{children}</Text>;
+  return (
+    <Stack space="space.050" alignInline="start">
+      <Text>{open ? children : `${children.slice(0, children.lastIndexOf(' ', PREVIEW))}…`}</Text>
+      <Button appearance="link" spacing="none" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show all of the FDA text'}</Button>
+    </Stack>
+  );
+}
+
+function ReopenDialog({ event, onClose, onDone }) {
+  const [reason, setReason] = useState('');
+  const [busy, run] = useAction();
+  const save = async () => {
+    const worked = await run('reopen', async () => {
+      const { issueMoved } = await call('reopen', { event, reason });
+      if (issueMoved) notify('Recall reopened');
+      else notify('Recall reopened', 'warning', 'Its work item could not be moved out of done. Move it in Jira.');
+    });
+    if (worked) await onDone();
+  };
+  return (
+    <Modal onClose={onClose}>
+      <ModalHeader><ModalTitle>Reopen this recall?</ModalTitle></ModalHeader>
+      <ModalBody>
+        <Stack space="space.050">
+          <Label labelFor="reason">Why is it being reopened? (required)</Label>
+          <TextArea id="reason" value={reason} maxLength={1000} onChange={(e) => setReason(e.target.value)} />
+        </Stack>
+      </ModalBody>
+      <ModalFooter>
+        <Button appearance="subtle" onClick={onClose}>Cancel</Button>
+        <LoadingButton appearance="primary" isDisabled={!reason.trim()} isLoading={busy === 'reopen'} onClick={save}>Reopen recall</LoadingButton>
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function historyLine({ type, by, note, outcome, devices }) {
+  if (type === 'closed') return `${by} closed the recall.`;
+  if (type === 'reopened') return `${by} reopened the recall. ${note}`;
+  const changed = devices.filter((d) => d.before && d.before !== outcome);
+  const tags = devices.slice(0, 5).map((d) => d.assetTag).join(', ') + (devices.length > 5 ? ` and ${devices.length - 5} more` : '');
+  const was = changed.length === 1 && devices.length === 1 ? ` (was: ${OUTCOMES[changed[0].before].label})` : '';
+  return `${by} recorded “${OUTCOMES[outcome].label}”${was} for ${tags}.${note ? ` ${note}` : ''}`;
+}
+
+function History({ entries }) {
+  const [all, setAll] = useState(false);
+  if (!entries.length) return null;
+  return (
+    <Stack space="space.100" alignInline="start">
+      <Heading size="small">History</Heading>
+      {(all ? entries : entries.slice(0, 5)).map((entry) => (
+        <Stack key={`${entry.at}${entry.type}`} space="space.0">
+          <Text>{historyLine(entry)}</Text>
+          <Text size="small" color="color.text.subtlest">{new Date(entry.at).toLocaleString()}</Text>
+        </Stack>
+      ))}
+      {entries.length > 5 && <Button appearance="link" spacing="none" onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${entries.length}`}</Button>}
     </Stack>
   );
 }
@@ -117,6 +206,7 @@ function RecallList({ cases, onOpen }) {
 function RecallDetail({ event, canWork, onBack, onChanged }) {
   const [recall, setRecall] = useState(null);
   const [error, setError] = useState('');
+  const [reopening, setReopening] = useState(false);
   const [busy, run] = useAction();
   const load = useCallback(() => call('case', { event }).then(setRecall), [event]);
   useEffect(() => {
@@ -132,7 +222,8 @@ function RecallDetail({ event, canWork, onBack, onChanged }) {
   if (!recall) return <Spinner label="Loading recall" />;
 
   const { progress, issue, closed } = recall;
-  const isClosed = progress.status === 'closed';
+  const finished = isClosed(recall);
+  const left = progress.outstanding;
   const openIssue = () =>
     run('issue', async () => {
       const created = await call('openIssue', { event });
@@ -143,7 +234,7 @@ function RecallDetail({ event, canWork, onBack, onChanged }) {
     run('close', async () => {
       const { issueDone } = await call('close', { event });
       if (issueDone) notify('Recall closed');
-      else notify('Recall closed', 'warning', `${issue.key} could not be moved to a done status. Move it in Jira.`);
+      else notify('Recall closed', 'warning', 'Its work item could not be moved to a done status. Move it in Jira.');
       await refresh();
     });
 
@@ -151,12 +242,16 @@ function RecallDetail({ event, canWork, onBack, onChanged }) {
     <Stack space="space.300">
       <Inline spread="space-between" alignBlock="center">
         {back}
-        {canWork && !isClosed && (
-          <ButtonGroup label="Recall actions">
-            {!issue && <LoadingButton isLoading={busy === 'issue'} onClick={openIssue}>Open work item</LoadingButton>}
-            <LoadingButton appearance="primary" isDisabled={progress.outstanding > 0} isLoading={busy === 'close'} onClick={close}>Close recall</LoadingButton>
-          </ButtonGroup>
+        {canWork && !finished && (
+          <Inline space="space.150" alignBlock="center">
+            {left > 0 && <Text color="color.text.subtle">{`Record ${left === 1 ? 'a final outcome for 1 device' : `final outcomes for ${left} devices`} to close`}</Text>}
+            <ButtonGroup label="Recall actions">
+              {!issue && <LoadingButton appearance={left ? 'primary' : 'default'} isLoading={busy === 'issue'} onClick={openIssue}>Open work item</LoadingButton>}
+              <LoadingButton appearance={left ? 'default' : 'primary'} isDisabled={left > 0} isLoading={busy === 'close'} onClick={close}>Close recall</LoadingButton>
+            </ButtonGroup>
+          </Inline>
         )}
+        {canWork && finished && <Button onClick={() => setReopening(true)}>Reopen recall</Button>}
       </Inline>
       <Stack space="space.100">
         <Heading size="large">{recall.title}</Heading>
@@ -166,26 +261,51 @@ function RecallDetail({ event, canWork, onBack, onChanged }) {
           {issue && <Link href={`/browse/${issue.key}`} openNewTab>{issue.key}</Link>}
         </Inline>
       </Stack>
-      {isClosed && <SectionMessage appearance="success"><Text>{`Closed by ${closed.by} on ${formatDate(closed.at)}.`}</Text></SectionMessage>}
+      {finished && <SectionMessage appearance="success"><Text>{`Closed by ${closed.by} on ${formatDate(closed.at)}.`}</Text></SectionMessage>}
+      {recall.ended && !finished && (
+        <SectionMessage appearance="information" title="The FDA has ended this recall">
+          <Text>That does not show that your devices were fixed. The recall stays open here until each one has an outcome.</Text>
+        </SectionMessage>
+      )}
       <SectionMessage appearance={recall.classification === 'Class I' ? 'error' : 'warning'} title="Why it was recalled">
         <Text>{recall.reason || 'The FDA record gives no reason.'}</Text>
       </SectionMessage>
+      <Progress progress={progress} />
+      <DeviceTable event={event} units={recall.units} canWork={canWork && !finished} onSaved={refresh} />
       <Stack space="space.100">
         <Heading size="small">What the FDA record says to do</Heading>
-        <Text>{recall.action || 'The record gives no instructions. Contact the manufacturer.'}</Text>
+        <LongText>{recall.action || 'The record gives no instructions. Contact the manufacturer.'}</LongText>
         <Inline space="space.100" shouldWrap>
           <Text color="color.text.subtle">FDA records:</Text>
           {recall.recalls.slice(0, 12).map((r) => <Link key={r.number} href={r.url} openNewTab>{r.number}</Link>)}
           {recall.recalls.length > 12 && <Text color="color.text.subtle">{`and ${recall.recalls.length - 12} more`}</Text>}
         </Inline>
       </Stack>
-      <Progress progress={progress} />
-      <DeviceTable event={event} units={recall.units} canWork={canWork} onSaved={refresh} />
+      <History entries={recall.history} />
+      <ModalTransition>
+        {reopening && <ReopenDialog event={event} onClose={() => setReopening(false)} onDone={async () => { await refresh(); setReopening(false); }} />}
+      </ModalTransition>
     </Stack>
   );
 }
 
 // --- Equipment
+
+/** Says which devices can be imported but not matched well, before anyone relies on the result. */
+function ImportWarnings({ devices }) {
+  const unknown = devices.filter((d) => !isIdentifiable(d));
+  const unnumbered = devices.filter((d) => isIdentifiable(d) && !d.serial && !d.lot && !d.udi.includes('(21)') && !d.udi.includes('(10)'));
+  const count = (n) => `${n} ${n === 1 ? 'device has' : 'devices have'}`;
+  if (!unknown.length && !unnumbered.length) return null;
+  return (
+    <SectionMessage appearance="warning" title="Some devices cannot be matched well">
+      <Stack space="space.100">
+        {unknown.length > 0 && <Text>{`${count(unknown.length)} no manufacturer, or no model, catalog number or UDI. They will not be checked: ${unknown.slice(0, 5).map((d) => d.assetTag).join(', ')}${unknown.length > 5 ? '…' : ''}`}</Text>}
+        {unnumbered.length > 0 && <Text>{`${count(unnumbered.length)} no serial or lot number. Most of their matches will need review.`}</Text>}
+      </Stack>
+    </SectionMessage>
+  );
+}
 
 function ImportDialog({ onClose, onDone, replaces }) {
   const [file, setFile] = useState(null);
@@ -197,8 +317,8 @@ function ImportDialog({ onClose, onDone, replaces }) {
     if (!next) return setParsed(null);
     try {
       setParsed(parseInventory(decodeFile(next.data)));
-    } catch {
-      setParsed({ devices: [], errors: ['This file could not be read. Save it as CSV and try again.'] });
+    } catch (problem) {
+      setParsed({ devices: [], errors: [problem.message] });
     }
   };
   const save = async () => {
@@ -220,6 +340,7 @@ function ImportDialog({ onClose, onDone, replaces }) {
               <Text>{`${file.name}: ${parsed.devices.length} devices ready.${replaces ? ` This replaces the current list of ${replaces}.` : ''}`}</Text>
             </SectionMessage>
           )}
+          {parsed && <ImportWarnings devices={parsed.devices} />}
           {parsed?.errors.length > 0 && (
             <SectionMessage appearance="error" title="Fix these and choose the file again">
               <List type="unordered">{parsed.errors.slice(0, 8).map((e) => <ListItem key={e}>{e}</ListItem>)}</List>
@@ -332,15 +453,25 @@ function CheckDevice() {
 
 // --- Settings
 
-function Settings({ settings, onChanged }) {
-  const [auto, setAuto] = useState(settings.autoIssues);
+const AUTO = [
+  { value: 'class1', label: 'When a Class I recall affects a device' },
+  { value: 'all', label: 'When any recall affects a device' },
+  { value: 'off', label: 'Never. People open them' },
+];
+const DUE = [1, 3, 7, 14, 30].map((days) => ({ value: days, label: days === 1 ? '1 day' : `${days} days` }));
+
+function Settings({ settings, sample, onChanged }) {
+  const [auto, setAuto] = useState(AUTO.find((o) => o.value === settings.autoIssues) ?? AUTO[0]);
+  const [due, setDue] = useState(DUE.find((o) => o.value === settings.dueDays) ?? DUE[2]);
+  const [owner, setOwner] = useState(settings.owner?.accountId ?? null);
   const [confirming, setConfirming] = useState(false);
   const [busy, run] = useAction();
-  const toggle = async () => {
-    const next = !auto;
-    setAuto(next);
-    if (!(await run('auto', () => call('saveSettings', { autoIssues: next })))) setAuto(!next);
-  };
+  const save = () =>
+    run('save', async () => {
+      await call('saveSettings', { autoIssues: auto.value, dueDays: due.value, owner });
+      notify('Settings saved');
+      await onChanged();
+    });
   const remove = async () => {
     if (!(await run('delete', () => call('deleteData')))) return;
     setConfirming(false);
@@ -348,16 +479,24 @@ function Settings({ settings, onChanged }) {
   };
   return (
     <Stack space="space.400">
-      <Stack space="space.100">
-        <Inline space="space.100" alignBlock="center">
-          <Toggle id="auto" isChecked={auto} isDisabled={busy === 'auto'} onChange={toggle} />
-          <Label labelFor="auto">Open a work item automatically when a device is affected</Label>
-        </Inline>
-        <Text color="color.text.subtle">Applies after each daily check. Recalls that only need review stay on the dashboard until someone opens them.</Text>
+      <Stack space="space.200">
+        <Heading size="small">Work items</Heading>
+        {sample && !settings.chosen && <Text>With the sample hospital, work items are opened automatically only after you save these settings.</Text>}
+        <Stack space="space.050">
+          <Label labelFor="auto">Open a work item automatically</Label>
+          <Select inputId="auto" options={AUTO} value={auto} onChange={setAuto} />
+        </Stack>
+        <UserPicker label="Assign new work items to" name="owner" placeholder="Nobody" defaultValue={owner ?? undefined} onChange={(user) => setOwner(user?.id ?? null)} />
+        <Stack space="space.050">
+          <Label labelFor="due">Due after</Label>
+          <Select inputId="due" options={DUE} value={due} onChange={setDue} />
+        </Stack>
+        <Text color="color.text.subtle">Runs after each check. Jira tells the person the work item is assigned to. Class I work items get the highest priority the project offers, and other classes get the middle one.</Text>
+        <Inline><LoadingButton appearance="primary" isLoading={busy === 'save'} onClick={save}>Save settings</LoadingButton></Inline>
       </Stack>
       <Stack space="space.100" alignInline="start">
         <Heading size="small">Delete data</Heading>
-        <Text>Removes the equipment list, matches and recorded outcomes for this project. Jira work items are kept.</Text>
+        <Text>Removes the equipment list, matches, recorded outcomes and history for this project. Jira work items are kept.</Text>
         <Button appearance="danger" onClick={() => setConfirming(true)}>Delete RecallRadius data</Button>
       </Stack>
       <ModalTransition>
@@ -390,9 +529,14 @@ function SyncStatus({ sync, inventory }) {
     return (
       <Stack space="space.100">
         <Text color="color.text.subtle">{`Last checked ${new Date(sync.finishedAt).toLocaleString()}: ${sync.devices} devices against ${sync.checked} FDA records.`}</Text>
+        {sync.unidentified > 0 && (
+          <SectionMessage appearance="warning" title="Some devices were not checked">
+            <Text>{`${sync.unidentified} of ${sync.devices} devices have no manufacturer, or no model, catalog number or UDI. Add these to your file and import it again.`}</Text>
+          </SectionMessage>
+        )}
         {sync.cutShort.length > 0 && (
           <SectionMessage appearance="warning" title="Some older recalls were not read">
-            <Text>{`Too many older records mention these model numbers: ${sync.cutShort.join(', ')}. Add UDIs for them and check these on the FDA site.`}</Text>
+            <Text>{`There were too many older records to read for these numbers: ${sync.cutShort.join(', ')}${sync.cutShortTotal > sync.cutShort.length ? ` and ${sync.cutShortTotal - sync.cutShort.length} more` : ''}. Recalls from the last year were checked. Look up older ones on the FDA site.`}</Text>
           </SectionMessage>
         )}
       </Stack>
@@ -429,7 +573,7 @@ function Dashboard() {
     return <SectionMessage appearance="error" title="RecallRadius could not load"><Text>{error}</Text></SectionMessage>;
   }
 
-  const { inventory, sync, cases, settings, canWork, canAdmin } = data;
+  const { inventory, sync, cases, devices, settings, canWork, canAdmin } = data;
   const imported = async () => {
     setImporting(false);
     setEvent(null);
@@ -466,10 +610,12 @@ function Dashboard() {
   const recalls = event ? (
     <RecallDetail key={event} event={event} canWork={canWork} onBack={() => setEvent(null)} onChanged={load} />
   ) : cases.length ? (
-    <RecallList cases={cases} onOpen={setEvent} />
+    <RecallList cases={cases} devices={devices} onOpen={setEvent} />
   ) : sync.status === 'done' && !sync.busy ? (
     <EmptyState header="No recalls matched your equipment" description="Nothing in the FDA data matched. This is not proof that every device is safe. RecallRadius checks again every day." />
-  ) : null;
+  ) : (
+    <Text>{sync.busy ? 'Recalls that match your equipment appear here when the check finishes.' : 'There are no results yet.'}</Text>
+  );
 
   return (
     <Box xcss={page}>
@@ -493,7 +639,7 @@ function Dashboard() {
           <TabPanel><Box xcss={page}>{recalls}</Box></TabPanel>
           <TabPanel><Box xcss={page}><Equipment inventory={inventory} canAdmin={canAdmin} onImport={() => setImporting(true)} /></Box></TabPanel>
           <TabPanel><Box xcss={page}><CheckDevice /></Box></TabPanel>
-          {canAdmin && <TabPanel><Box xcss={page}><Settings settings={settings} onChanged={imported} /></Box></TabPanel>}
+          {canAdmin && <TabPanel><Box xcss={page}><Settings settings={settings} sample={inventory.sample} onChanged={imported} /></Box></TabPanel>}
         </Tabs>
         <Text size="small" color="color.text.subtlest">
           RecallRadius supports staff checks and does not replace them. FDA data can be late or incomplete. Confirm every match with the manufacturer’s notice.

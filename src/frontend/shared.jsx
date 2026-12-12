@@ -5,7 +5,7 @@ import {
   ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition, ProgressBar, Select, Stack, Text, TextArea,
 } from '@forge/react';
 import React, { useState } from 'react';
-import { OUTCOMES } from '../progress.js';
+import { MAX_PER_REQUEST, OUTCOMES } from '../progress.js';
 
 export async function call(name, payload) {
   const result = await invoke(name, payload);
@@ -56,7 +56,9 @@ export function OutcomeDialog({ event, devices, onClose, onSaved }) {
     setSaving(true);
     setError('');
     try {
-      await call('record', { event, assetTags: devices, outcome: choice.value, note });
+      for (let i = 0; i < devices.length; i += MAX_PER_REQUEST) {
+        await call('record', { event, assetTags: devices.slice(i, i + MAX_PER_REQUEST), outcome: choice.value, note });
+      }
       await onSaved();
     } catch (problem) {
       setError(problem.message);
@@ -113,7 +115,9 @@ const FILTERS = [
 
 /** The devices of one recall, with bulk outcome recording. `compact` fits the narrow issue panel. */
 export function DeviceTable({ event, units, canWork, compact, onSaved }) {
-  const [filter, setFilter] = useState(units.some((u) => !u.resolved) ? 'outstanding' : 'done');
+  const [chosen, setChosen] = useState(null);
+  // Until someone picks a filter, move on to the finished devices once nothing is outstanding.
+  const filter = chosen ?? (units.some((u) => !u.resolved) ? 'outstanding' : 'done');
   const [picked, setPicked] = useState([]);
   const [dialog, setDialog] = useState(null);
 
@@ -170,16 +174,17 @@ export function DeviceTable({ event, units, canWork, compact, onSaved }) {
     ],
   }));
 
+  // A button group never wraps, and the issue panel is too narrow for three buttons in a row.
+  const filters = FILTERS.map((f) => (
+    <Button key={f.value} spacing={compact ? 'compact' : 'default'} isSelected={filter === f.value} onClick={() => { setChosen(f.value); setPicked([]); }}>
+      {`${f.label} (${units.filter(f.keep).length})`}
+    </Button>
+  ));
+
   return (
     <Stack space="space.150">
       <Inline space="space.100" shouldWrap alignBlock="center" spread="space-between">
-        <ButtonGroup label="Filter devices">
-          {FILTERS.map((f) => (
-            <Button key={f.value} spacing={compact ? 'compact' : 'default'} isSelected={filter === f.value} onClick={() => { setFilter(f.value); setPicked([]); }}>
-              {`${f.label} (${units.filter(f.keep).length})`}
-            </Button>
-          ))}
-        </ButtonGroup>
+        {compact ? <Inline space="space.050" rowSpace="space.050" shouldWrap>{filters}</Inline> : <ButtonGroup label="Filter devices">{filters}</ButtonGroup>}
         {selectable && (
           <Button appearance="primary" spacing={compact ? 'compact' : 'default'} isDisabled={!picked.length} onClick={() => setDialog(picked)}>
             {picked.length ? `Record outcome (${picked.length})` : 'Record outcome'}

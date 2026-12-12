@@ -20,7 +20,8 @@ function IssuePanel() {
         <Text>{`Recall ${recall.event}, ${recall.firm}`}</Text>
       </Inline>
       <Progress progress={recall.progress} />
-      <DeviceTable compact event={recall.event} units={recall.units} canWork={recall.canWork} onSaved={load} />
+      {recall.progress.status === 'closed' && <Text>This recall is closed. Reopen it on the RecallRadius page to change an outcome.</Text>}
+      <DeviceTable compact event={recall.event} units={recall.units} canWork={recall.canWork && recall.progress.status !== 'closed'} onSaved={load} />
     </Stack>
   );
 }
