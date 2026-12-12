@@ -4,14 +4,6 @@ app:
   runtime:
     name: nodejs22.x
     memoryMB: 1024
-  rovo:
-    tag: recall
-    description: Check hospital devices against FDA recalls and track each one until it is dealt with
-    keywords:
-      - recall
-      - medical device
-      - hospital
-      - FDA
 
 permissions:
   scopes:
@@ -103,9 +95,8 @@ modules:
       function: check-device
       actionVerb: GET
       description: >-
-        Checks one medical device against live FDA recall data. Returns each recall that may cover it, with a verdict
-        and the recall text it is based on. Needs the manufacturer and at least one of model, catalog number or UDI.
-        Add the serial or lot number whenever it is known.
+        Checks one device against live FDA recalls and returns a verdict with the recall text behind it. Needs the
+        manufacturer and a model, catalog number or UDI. Add the serial or lot number if known.
       inputs:
         manufacturer:
           title: Manufacturer
