@@ -1,7 +1,7 @@
 // Everything the app keeps, in Forge key-value storage. Keys are scoped by Jira project ID.
 //
 //   project:<p>           { id, key, name }            projects that use the app
-//   settings:<p>          { autoIssues }
+//   settings:<p>          { autoIssues, owner, dueDays, chosen }
 //   inventory:<p>         { version, parts, count, sample, importedAt }
 //   devices:<p>:<v>:<n>   device rows, split to stay under the value size limit
 //   sync:<p>              progress and result of the last recall check
@@ -9,8 +9,9 @@
 //   units:<p>:<e>:<n>     the matched devices of that event
 //   state:<p>:<e>         { issue, closed }            written by people, never by a scan
 //   outcome:<p>:<e>:<h>   what was done about one device
+//   log:<p>:<e>:<t>:<r>   one history entry, never changed once written
 //   issue:<i>             { projectId, event }         finds the case from a Jira issue
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { UserError } from './jira.js';
 
@@ -39,8 +40,9 @@ const deleteByPrefix = async (prefix) => deleteKeys((await listByPrefix(prefix))
 
 export const getProjects = async () => (await listByPrefix('project:')).map(({ value }) => value);
 export const getProject = (projectId) => kvs.get(`project:${projectId}`);
-export const getSettings = async (projectId) => ({ autoIssues: false, ...(await kvs.get(`settings:${projectId}`)) });
-export const saveSettings = (projectId, settings) => kvs.set(`settings:${projectId}`, settings);
+export const DEFAULT_SETTINGS = { autoIssues: 'class1', owner: null, dueDays: 7 };
+export const getSettings = async (projectId) => ({ ...DEFAULT_SETTINGS, ...(await kvs.get(`settings:${projectId}`)) });
+export const saveSettings = (projectId, settings) => kvs.set(`settings:${projectId}`, { ...settings, chosen: true });
 export const getSync = async (projectId) => (await kvs.get(`sync:${projectId}`)) ?? { status: 'never' };
 export const saveSync = (projectId, sync) => kvs.set(`sync:${projectId}`, sync);
 
@@ -49,6 +51,13 @@ export const saveSync = (projectId, sync) => kvs.set(`sync:${projectId}`, sync);
 export const getInventoryInfo = (projectId) => kvs.get(`inventory:${projectId}`);
 
 export const saveInventoryPart = (projectId, version, part, rows) => kvs.set(`devices:${projectId}:${version}:${part}`, rows);
+
+/** Clears uploads that were started but never finished. */
+export async function dropAbandonedUploads(projectId, version) {
+  const keep = [version, (await getInventoryInfo(projectId))?.version].map(String);
+  const rows = await listByPrefix(`devices:${projectId}:`);
+  await deleteKeys(rows.map(({ key }) => key).filter((key) => !keep.includes(key.split(':')[2])));
+}
 
 async function readInventoryParts(projectId, version, parts) {
   const devices = [];
@@ -125,6 +134,15 @@ export async function getOutcomes(projectId, event) {
 
 export const saveOutcome = (projectId, event, assetTag, outcome) => kvs.set(`outcome:${projectId}:${event}:${hashTag(assetTag)}`, outcome);
 
+// --- History
+
+export const addLog = (projectId, event, entry) => {
+  const at = new Date().toISOString();
+  return kvs.set(`log:${projectId}:${event}:${at.replace(/\D/g, '')}:${randomUUID().slice(0, 8)}`, { ...entry, at });
+};
+export const getLog = async (projectId, event) =>
+  (await listByPrefix(`log:${projectId}:${event}:`)).map(({ value }) => value).sort((a, b) => b.at.localeCompare(a.at));
+
 // --- Issue links
 
 /** Reserves the right to create the issue for a case. False means someone else got there first. */
@@ -145,6 +163,6 @@ export const findByIssue = (issueId) => kvs.get(`issue:${issueId}`);
 export async function deleteProjectData(projectId) {
   const links = (await listByPrefix('issue:')).filter(({ value }) => value.projectId === projectId).map(({ key }) => key);
   await deleteKeys(links);
-  for (const kind of ['devices', 'units', 'case', 'state', 'outcome', 'reserve']) await deleteByPrefix(`${kind}:${projectId}:`);
+  for (const kind of ['devices', 'units', 'case', 'state', 'outcome', 'log', 'reserve']) await deleteByPrefix(`${kind}:${projectId}:`);
   await deleteKeys(['inventory', 'settings', 'sync', 'project'].map((kind) => `${kind}:${projectId}`));
 }
