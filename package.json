@@ -5,7 +5,7 @@
   "description": "Finds the hospital devices covered by an FDA recall and tracks each one to closure in Jira.",
   "license": "MIT",
   "scripts": {
-    "test": "node --experimental-test-module-mocks --test",
+    "test": "node --no-warnings --experimental-test-module-mocks --test",
     "lint": "forge lint"
   },
   "dependencies": {

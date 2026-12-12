@@ -1,5 +1,6 @@
 // Read-only client for the public openFDA device recall data.
 import { fetch } from '@forge/api';
+import { parseUdi } from './matcher.js';
 
 const BASE = 'https://api.fda.gov/device';
 const PAGE = 50; // some records are very long: 100 can exceed 10 MB
@@ -39,11 +40,13 @@ export async function* recentRecalls(days, now = new Date()) {
 
 /**
  * Finds recalls of any age that mention one of these model numbers and are not finished.
- * Returns the model numbers whose results were too many to read in full.
+ * Returns the model numbers that were not read in full, because there were too many results or
+ * because the time given by `until` ran out.
  */
-export async function* recallsForModels(models, { group = 10, maxPages = 20 } = {}) {
+export async function* recallsForModels(models, { group = 10, maxPages = 20, until = Infinity } = {}) {
   const cutShort = [];
   for (let i = 0; i < models.length; i += group) {
+    if (Date.now() > until) return [...cutShort, ...models.slice(i)];
     const batch = models.slice(i, i + group);
     const any = batch.map((m) => `product_description:${phrase(m)} OR code_info:${phrase(m)}`).join(' OR ');
     const search = `(${any}) AND NOT recall_status:"Terminated"`;
@@ -60,11 +63,29 @@ export async function* recallsForModels(models, { group = 10, maxPages = 20 } = 
   return cutShort;
 }
 
+/** Every record of these recall events, finished or not. */
+export async function* recallsForEvents(events) {
+  for (let i = 0; i < events.length; i += 10) {
+    const search = `res_event_number:(${events.slice(i, i + 10).map(phrase).join(' OR ')})`;
+    for (let skip = 0; ; skip += PAGE) {
+      const { results, total } = await query('recall', search, { skip });
+      if (results.length) yield results;
+      if (!results.length || skip + PAGE >= total) break;
+    }
+  }
+}
+
+/** A barcode number as the FDA may have written it, with and without leading zeros. */
+export const spellings = (di) => [...new Set([di, di.replace(/^0+(?=\d)/, '')])].filter(Boolean);
+
 /** Recalls worth comparing with one device, for an on-the-spot check. */
-export async function recallsForDevice({ model, catalog, serial, lot, udi }) {
+export async function recallsForDevice({ model, catalog, udi, ...device }) {
+  const scanned = parseUdi(udi);
+  const serial = device.serial || scanned.serial;
+  const lot = device.lot || scanned.lot;
   const terms = [];
   for (const id of [model, catalog]) if (id) terms.push(`product_description:${phrase(id)}`, `code_info:${phrase(id)}`);
-  for (const id of [serial, lot, udi]) if (id) terms.push(`code_info:${phrase(id)}`);
+  for (const id of [serial, lot, ...spellings(scanned.di)]) if (id) terms.push(`code_info:${phrase(id)}`);
   if (!terms.length) return { results: [], total: 0 };
   return query('recall', `(${terms.join(' OR ')}) AND NOT recall_status:"Terminated"`);
 }

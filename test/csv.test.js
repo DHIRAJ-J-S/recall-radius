@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeFile, parseDelimited, parseInventory } from '../src/csv.js';
+import { decodeFile, isIdentifiable, parseDelimited, parseInventory } from '../src/csv.js';
 import { SAMPLE_CSV } from '../src/sample.js';
 
 test('reads quoted cells, doubled quotes, line breaks and a byte order mark', () => {
@@ -39,5 +39,20 @@ test('decodes picker files in each form they can arrive', () => {
 test('the sample hospital is a valid import', () => {
   const { devices, errors } = parseInventory(SAMPLE_CSV);
   assert.deepEqual(errors, []);
-  assert.equal(devices.length, 23);
+  assert.equal(devices.length, 16);
+});
+
+test('reads older Excel files and refuses workbooks', () => {
+  const encode = (text, encoding) => Buffer.from(text, encoding).toString('base64');
+  assert.equal(decodeFile(encode('asset tag\nDräger', 'latin1')), 'asset tag\nDräger');
+  assert.equal(decodeFile(encode('﻿asset tag', 'utf16le')), 'asset tag');
+  assert.throws(() => decodeFile(encode('PK\x03\x04rest', 'latin1')), /Excel workbook/);
+});
+
+test('knows which devices say too little to be matched', () => {
+  const blank = { udi: '', manufacturer: '', model: '', catalog: '' };
+  assert.equal(isIdentifiable(blank), false);
+  assert.equal(isIdentifiable({ ...blank, manufacturer: 'Baxter' }), false);
+  assert.equal(isIdentifiable({ ...blank, manufacturer: 'Baxter', model: '1723633' }), true);
+  assert.equal(isIdentifiable({ ...blank, udi: '00887761967519' }), true);
 });

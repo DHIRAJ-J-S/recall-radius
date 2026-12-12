@@ -14,6 +14,9 @@ const COLUMNS = {
   location: ['location', 'department', 'unit', 'ward', 'room'],
 };
 
+/** A device with no manufacturer, or nothing that names its model, can hardly ever be matched. */
+export const isIdentifiable = (d) => Boolean(d.udi || (d.manufacturer && (d.model || d.catalog)));
+
 /** Splits delimited text into rows, honouring quotes, escaped quotes and newlines in cells. */
 export function parseDelimited(text) {
   const source = text.replace(/^\uFEFF/, '');
@@ -84,5 +87,11 @@ export function decodeFile(data) {
   const isBase64 = compact.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact);
   if (!isBase64) return body;
   const bytes = Uint8Array.from(atob(compact), (c) => c.charCodeAt(0));
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) throw new Error('This is an Excel workbook. Save it as CSV and choose that file.');
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes); // what older versions of Excel write
+  }
 }

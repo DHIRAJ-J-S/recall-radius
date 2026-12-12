@@ -30,6 +30,9 @@ const OPEN_ENDED = /\b(?:TO|THROUGH|THRU|RANGES?|RANGING|PRIOR|BEFORE|AFTER|ABOV
 const RANGE = /([A-Z0-9][A-Z0-9-]*)(?:\s*(?:\bTO\b|\bTHROUGH\b|\bTHRU\b|[–—])\s*|\s+-\s+)([A-Z0-9][A-Z0-9-]*)/g;
 const TIGHT_RANGE = /(?<![A-Z0-9-])([A-Z]*\d{6,})-([A-Z]*\d{6,})(?![A-Z0-9-])/g;
 
+// Two numbers joined by a dash that the rules above did not accept as a range.
+const PAIR = /(?<![A-Z0-9-])([A-Z]*)(\d{3,})\s*[-–—]\s*([A-Z]*)(\d{2,})(?![A-Z0-9-])/g;
+
 const alnum = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 // Leading zeros differ between a 12, 13 and 14 digit barcode of the same product.
@@ -45,13 +48,36 @@ const firmWords = (s) => words(s).filter((w) => w.length > 1 && !FIRM_NOISE.has(
 const nameWords = (s) => words(s).filter((w) => w.length > 2 && !NAME_NOISE.has(w));
 const shapeOf = (s) => alnum(s).replace(/[A-Z]/g, 'A').replace(/\d/g, '9');
 
-/** Reads the device identifier, serial and lot out of a scanned GS1 barcode. */
+const GROUP_END = '\x1d';
+
+/** Reads the fields of a scan without brackets, such as "010081150503032021IVX-20417". */
+function parseRawScan(text) {
+  const found = { di: text.slice(2, 16), serial: '', lot: '' };
+  let rest = text.slice(16);
+  while (rest) {
+    if (rest[0] === GROUP_END) rest = rest.slice(1);
+    else if (/^1[1-7]\d{6}/.test(rest)) rest = rest.slice(8); // dates
+    else if (/^(?:10|21)./.test(rest)) {
+      const end = rest.indexOf(GROUP_END);
+      const value = end < 0 ? rest.slice(2) : rest.slice(2, end);
+      const isLot = rest.startsWith('10');
+      // Some scanners drop the separator, so "10AB2199" may be a lot followed by a serial number.
+      if (isLot && end < 0 && value.includes('21')) return { ...found, lot: '' };
+      found[isLot ? 'lot' : 'serial'] = value.trim();
+      rest = end < 0 ? '' : rest.slice(end);
+    } else break;
+  }
+  return found;
+}
+
+/** Reads the device identifier, serial and lot out of a UDI, typed or scanned. */
 export function parseUdi(raw) {
-  const text = String(raw ?? '').trim();
+  const text = String(raw ?? '').trim().replace(/^\][A-Za-z]\d/, '');
   const part = (ai) => text.match(new RegExp(`\\(${ai}\\)([^(]+)`))?.[1].trim() ?? '';
   if (text.includes('(01)')) return { di: part('01'), serial: part('21'), lot: part('10') };
-  const unbracketed = text.match(/^01(\d{14})/);
-  return { di: unbracketed ? unbracketed[1] : text, serial: '', lot: '' };
+  if (/^01\d{14}/.test(text)) return parseRawScan(text);
+  // HIBC labels put the product first: "+M335400021/$$3231231A99".
+  return { di: text.startsWith('+') ? text.split('/')[0] : text, serial: '', lot: '' };
 }
 
 /** Indexes text as normalized identifier -> position, so evidence can be quoted back. */
@@ -89,22 +115,36 @@ function splitNumber(id) {
   return match && { prefix: alnum(match[1]), digits: match[2].length, value: BigInt(match[2]) };
 }
 
+/** Limits such as "Software Version 1.05.15.00", which an equipment list cannot confirm. */
+const SOFTWARE = /\bSOFTWARE(?:\s+(?:VERSIONS?|VER\.?|REV(?:ISIONS?|\.)?))?(?:\s+NUMBERS?)?[\s:#]*V?\d+(?:\.\d+)*|\bVERSIONS?[\s:#]*\d+(?:\.\d+)+|\bV\.?\s?\d+(?:\.\d+)+/;
+
 const isYear = (s) => /^(19|20)\d\d$/.test(s);
 
+/**
+ * Splits the text into ranges that can be trusted, pairs of numbers that only look like a range,
+ * and the remaining text at its original positions.
+ */
 function readRanges(text) {
   const ranges = [];
+  const unclear = [];
   const collect = (whole, from, to) => {
     const a = splitNumber(from);
     const b = splitNumber(to);
-    const usable =
-      a && b && a.prefix === b.prefix && a.digits === b.digits && b.value > a.value &&
-      a.digits >= 3 && !(isYear(from) && isYear(to)) && !DATE_LIKE.test(from);
-    if (!usable) return whole;
-    ranges.push({ prefix: a.prefix, digits: a.digits, from: a.value, to: b.value, quote: whole.trim() });
-    return ' ';
+    if (!a || !b || DATE_LIKE.test(from) || (isYear(from) && isYear(to))) return whole;
+    if (a.prefix === b.prefix && a.digits === b.digits && b.value > a.value && a.digits >= 3) {
+      ranges.push({ prefix: a.prefix, digits: a.digits, from: a.value, to: b.value, quote: whole.trim() });
+      return ' '.repeat(whole.length);
+    }
+    return whole;
   };
   const rest = text.replace(RANGE, collect).replace(TIGHT_RANGE, collect);
-  return { ranges, rest };
+  for (const match of rest.matchAll(PAIR)) {
+    const from = BigInt(match[2]);
+    // "12345-99" is short for "12345-12399".
+    const to = BigInt(match[4].length < match[2].length ? match[2].slice(0, -match[4].length) + match[4] : match[4]);
+    if (to > from) unclear.push({ from, to, at: match.index, length: match[0].length });
+  }
+  return { ranges, unclear, rest };
 }
 
 /** Prepares one openFDA recall record for matching against many devices. */
@@ -113,7 +153,7 @@ export function prepareRecall(recall) {
   const code = String(recall.code_info ?? '');
   const productUpper = product.toUpperCase();
   const codeUpper = code.toUpperCase();
-  const { ranges, rest } = readRanges(codeUpper);
+  const { ranges, unclear, rest } = readRanges(codeUpper);
   const codeTokens = indexTokens(codeUpper);
   // FDA's form prints "Lot Code:" above every list, and some firms head one list "Serial/Lot".
   const headings = codeUpper
@@ -129,7 +169,9 @@ export function prepareRecall(recall) {
     firm: new Set(words(recall.recalling_firm)),
     productWords: new Set(words(product)),
     ranges,
-    openEnded: OPEN_ENDED.test(rest),
+    unclear,
+    openEnded: rest.match(OPEN_ENDED),
+    software: productUpper.match(SOFTWARE) ?? codeUpper.match(SOFTWARE),
     mentionsSerial: /\bSERIALS?\b|\bS\/?NS?\b/.test(headings),
     mentionsLot: /\bLOTS?\b|\bBATCH(?:ES)?\b/.test(headings),
     allUnits: readAllUnits(codeUpper),
@@ -254,6 +296,14 @@ export function matchDevice(prepared, device) {
     const { at, length, qualified } = prepared.allUnits;
     const phrase = quote(prepared.code, at, length);
     const listsUnits = (serial && unitShapes(prepared).has(shapeOf(serial))) || (lot && unitShapes(prepared).has(shapeOf(lot)));
+    if (prepared.software) {
+      const source = prepared.software.input === prepared.product.toUpperCase() ? prepared.product : prepared.code;
+      return {
+        verdict: 'review',
+        why: 'The recall covers every unit with a certain software version. Check the version on the device.',
+        evidence: quote(source, prepared.software.index, prepared.software[0].length),
+      };
+    }
     if (!qualified && !listsUnits) return { verdict: 'affected', why: `The recall covers every unit of ${product.by}.`, evidence: phrase };
     return { verdict: 'review', why: 'The recall covers all units under a condition. Read the condition and confirm.', evidence: phrase };
   }
@@ -264,7 +314,7 @@ export function matchDevice(prepared, device) {
     return { verdict: 'review', why: 'The model is recalled and the recall gives no serial or lot numbers, so every unit may be covered.', evidence };
   }
   if (prepared.openEnded) {
-    return { verdict: 'review', why: 'The model is recalled, but the affected units are described in words that need a person to read.', evidence };
+    return { verdict: 'review', why: 'The model is recalled, but the affected units are described in words that need a person to read.', evidence: quote(prepared.code, prepared.openEnded.index, prepared.openEnded[0].length, 100) };
   }
   // Ruling a unit out needs a list of the same kind of number, written the same way.
   const checks = [
@@ -279,6 +329,13 @@ export function matchDevice(prepared, device) {
     [serial, lot].filter(Boolean).map(splitNumber).some((own) => own && prepared.ranges.some((r) => r.prefix === own.prefix && r.digits === own.digits));
   if (!comparable || !outsideRanges) {
     return { verdict: 'review', why: 'The model is recalled, but the recall and the inventory use different kinds of unit numbers.', evidence };
+  }
+  for (const value of [serial, lot].filter(Boolean)) {
+    const own = splitNumber(value);
+    const pair = prepared.unclear.find((r) => !own || (own.value >= r.from && own.value <= r.to));
+    if (pair) {
+      return { verdict: 'review', why: `${value} may fall inside a range in the recall, but the range is not written clearly.`, evidence: quote(prepared.code, pair.at, pair.length) };
+    }
   }
   for (const value of [serial, lot].filter((v) => alnum(v).length >= 5)) {
     const own = alnum(value);

@@ -116,3 +116,34 @@ test('a spaced model name matches however the inventory spaces it', () => {
   assert.equal(verdict(monitor, { manufacturer: 'Philips', model: 'MX450', serial: 'DE12345678' }), 'affected');
   assert.equal(verdict(monitor, { manufacturer: 'Philips', model: 'MX 450', serial: 'DE12345678' }), 'affected');
 });
+
+test('reads scans without brackets, HIBC labels and scanner prefixes', () => {
+  const product = { di: '00811505030320', serial: '', lot: '' };
+  assert.deepEqual(parseUdi('010081150503032021IVX-20417'), { ...product, serial: 'IVX-20417' });
+  assert.deepEqual(parseUdi(']d201008115050303201728123110AB1\x1d21S9'), { ...product, serial: 'S9', lot: 'AB1' });
+  assert.deepEqual(parseUdi('+M335400021/$$3231231A99'), { di: '+M335400021', serial: '', lot: '' });
+});
+
+test('a scan whose separator was lost is not guessed at', () => {
+  assert.deepEqual(parseUdi('01008115050303201728123110AB2199'), { di: '00811505030320', serial: '', lot: '' });
+});
+
+test('a recall for one software version asks a person to check the version', () => {
+  const trilogy = recall('Philips Respironics, Inc.', 'Trilogy Evo, Software Version 1.05.15.00. Ventilator', 'All serial numbers');
+  const result = matchDevice(trilogy, device({ manufacturer: 'Philips Respironics', model: 'Trilogy Evo', serial: 'H3001772' }));
+  assert.equal(result.verdict, 'review');
+  assert.match(result.evidence, /1\.05\.15\.00/);
+});
+
+test('a number inside a range that is hard to read is never ruled out', () => {
+  for (const [code, serial] of [
+    ['99001 - 100500', '99500'],
+    ['12345-12999, 14001', '12500'],
+    ['AB1001-AB1999, AB2500', 'AB1500'],
+    ['A1000 - 2000', 'A1500'],
+  ]) {
+    const feeder = recall('Vesco Medical Llc', 'Vesco Q Enteral Feeding Pump, Model Number VED-701', `Serial Numbers: ${code}`);
+    const result = verdict(feeder, { manufacturer: 'Vesco', model: 'VED-701', serial });
+    assert.ok(['affected', 'review'].includes(result), `${code} with ${serial} gave ${result}`);
+  }
+});
