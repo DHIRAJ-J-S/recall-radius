@@ -125,7 +125,7 @@ export function prepareRecall(recall) {
     code,
     productTokens: indexTokens(productUpper),
     codeTokens,
-    phrases: ` ${words(product).join(' ')} | ${words(code).join(' ')} `,
+    phrases: ` ${words(product).join(' ')} `,
     firm: new Set(words(recall.recalling_firm)),
     productWords: new Set(words(product)),
     ranges,
@@ -163,7 +163,7 @@ function quote(text, at, length, radius = 60) {
   return `${from > 0 ? '…' : ''}${text.slice(from, to).replace(/\s+/g, ' ').trim()}${to < text.length ? '…' : ''}`;
 }
 
-function matchesFirm(prepared, manufacturer) {
+export function matchesFirm(prepared, manufacturer) {
   return firmWords(manufacturer).some((w) => prepared.firm.has(w) || prepared.productWords.has(w));
 }
 
