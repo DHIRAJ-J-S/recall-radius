@@ -268,11 +268,18 @@ export const listRecallsAction = (payload) =>
     return { recalls: list.slice(0, 50), total: list.length, devices, lastCheck: await store.getSync(projectId), caution: CAUTION };
   });
 
+/** Said in words, because an agent can miss a count and call an unfinished recall ready to close. */
+const whatIsLeft = ({ status, outstanding, total }) => {
+  if (status === 'closed') return 'This recall is closed.';
+  if (outstanding) return `${outstanding} of ${total} devices still need a final outcome, so this recall cannot be closed yet.`;
+  return 'Every device has a final outcome. This recall can be closed on the RecallRadius page in Jira.';
+};
+
 export const getRecallAction = (payload) =>
   answer(async () => {
     const found = await cases.getCase(await projectFor(payload, 'view'), String(payload.recallEvent).trim());
     const units = found.units.filter((u) => u.verdict !== 'not_listed');
-    return { ...found, units: units.slice(0, 100), devicesNotShown: Math.max(0, units.length - 100), caution: CAUTION };
+    return { left: whatIsLeft(found.progress), ...found, units: units.slice(0, 100), devicesNotShown: Math.max(0, units.length - 100), caution: CAUTION };
   });
 
 /** Identifies one exact change by one person, so a confirmation cannot be reused for another. */
@@ -302,5 +309,6 @@ export const recordOutcomeAction = (payload) =>
       };
     }
     await cases.recordOutcome(projectId, event, change, user);
-    return { saved: true, assetTag, recorded: OUTCOMES[change.outcome].label };
+    const { progress } = await cases.getCase(projectId, event);
+    return { saved: true, assetTag, recorded: OUTCOMES[change.outcome].label, final: OUTCOMES[change.outcome].final, left: whatIsLeft(progress) };
   });

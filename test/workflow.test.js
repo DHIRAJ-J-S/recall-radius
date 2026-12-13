@@ -318,8 +318,27 @@ test('an agent can record an outcome only with the code from its own preview', a
   const { data: changed } = await app.recordOutcomeAction({ ...wanted, note: 'RMA 8', confirmation: preview.confirmation });
   assert.equal(changed.saved, false, 'a code does not cover a different note');
   const { data: saved } = await app.recordOutcomeAction({ ...wanted, confirmation: preview.confirmation });
-  assert.deepEqual(saved, { saved: true, assetTag: 'A1', recorded: 'Returned or disposed of' });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.recorded, 'Returned or disposed of');
   assert.equal((await outcome()).note, 'RMA 7');
+});
+
+test('tells an agent in words whether a recall can be closed', async () => {
+  await importDevices([device('A1', 'SN100200')]);
+  await runQueued();
+  const record = async (outcome) => {
+    const wanted = { recallEvent: '900', assetTag: 'A1', outcome, note: 'WO 1' };
+    const { data: preview } = await app.recordOutcomeAction(wanted);
+    return (await app.recordOutcomeAction({ ...wanted, confirmation: preview.confirmation })).data;
+  };
+  const left = async () => (await app.getRecallAction({ recallEvent: '900' })).data.left;
+  const paused = await record('quarantined');
+  assert.equal(paused.final, false);
+  assert.match(paused.left, /^1 of 1 devices still need/);
+  assert.equal(await left(), paused.left);
+  assert.match((await record('corrected')).left, /can be closed/);
+  await screen('close', { event: '900' });
+  assert.equal(await left(), 'This recall is closed.');
 });
 
 test('deletes everything it stored', async () => {
