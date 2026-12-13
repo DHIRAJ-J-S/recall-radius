@@ -15,7 +15,7 @@ allowed-tools: list-recalls get-recall check-device record-outcome
 4. Take the devices one at a time. Ask what was found or done, then pick the outcome from the table.
 5. Call `record-outcome` without a confirmation code. Show the preview, and wait for a clear yes before you call it
    again with the code. A changed note or outcome needs a new preview.
-6. Call `get-recall` again at the end. Report how many devices are done and which are outstanding.
+6. Call `get-recall` again at the end. Repeat what its `left` field says, and name the devices that are outstanding.
 
 ## Outcomes
 
@@ -27,6 +27,8 @@ allowed-tools: list-recalls get-recall check-device record-outcome
 | It was returned or disposed of | `removed` | Yes |
 | It is affected, and the notice asks for no action on it | `no_action` | Yes |
 | Someone checked the unit and the recall does not cover it | `not_affected` | Yes |
+
+A device marked `confirmed` or `quarantined` is still outstanding. It needs a final outcome later.
 
 Final outcomes need a note that says how it was confirmed, such as a work order number. Ask for it. Never write it
 yourself.
@@ -46,10 +48,10 @@ suggest `not_affected` because a number is missing from the excerpt or from the 
 
 ## Closing
 
-A recall is closed on the RecallRadius page in Jira, not in chat. When every device has a final outcome, say that it
-is ready to close there.
+A recall is closed on the RecallRadius page in Jira, not in chat. Only say that it is ready to close when the `left`
+field says so.
 
 ## Handover
 
-For a handover, give the recall number and class, the devices still outstanding with their locations, and the next
-step for each. Use only what the tools returned.
+For a handover, call `get-recall` first. Give the recall number and class, what its `left` field says, the devices
+still outstanding with their locations, and the next step for each. Use only what the tools returned.
