@@ -83,6 +83,19 @@ modules:
         - list-recalls
         - get-recall
         - record-outcome
+      skills:
+        - work-through-recall
+
+  rovo:skill:
+    - key: work-through-recall
+      source:
+        dir: skills/work-through-recall
+      dependencies:
+        tools:
+          - list-recalls
+          - get-recall
+          - check-device
+          - record-outcome
 
   rovo:mcp:
     - key: recall-mcp
