@@ -25,7 +25,8 @@ the model is not enough. Someone has to find out which units are covered, where 
 - **Checks every day.** It reads the last year of recalls, plus older unfinished ones that mention your models. If a
   later check finds another device, a closed recall is reopened. If the FDA ends a recall, your open devices stay open.
 - **Answers in chat.** The Recall Coordinator agent in Rovo can check a device, list what is outstanding and record an
-  outcome. Recording takes two steps: a preview, then a confirmation code that fits only that change.
+  outcome. Recording takes two steps: a preview, then a confirmation code that fits only that change. Its
+  `work-through-recall` skill takes a person through a whole recall, one device at a time, and writes shift handovers.
 
 RecallRadius supports staff checks and does not replace them. FDA data can be late or incomplete, so a device with no
 match is not proven safe. Confirm every match against the manufacturer's notice.
@@ -118,6 +119,7 @@ before you deploy.
 | `src/csv.js` | Reads equipment files |
 | `src/index.js` | Entry points and permission checks |
 | `src/frontend/` | The project page and the work item panel |
+| `skills/work-through-recall/` | The steps the Rovo agent follows to finish a recall |
 
 ## Data source
 
